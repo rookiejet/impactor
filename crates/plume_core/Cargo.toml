@@ -49,7 +49,7 @@ crypto-bigint = "0.7"
 rustls-pki-types = "1"
 # Forks
 apple-codesign = { version = "0.29.0", default-features = false }
-omnisette = { path = "../../3rdparty/omnisette", features = [
+omnisette = { path = "../../3rdparty/omnisette", default-features = false, features = [
     "remote-anisette-v3",
 ] }
 srp = "0.7.0-rc.1"

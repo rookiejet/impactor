@@ -58,9 +58,9 @@ pub enum Error {
     #[error("Plist error: {0}")]
     Plist(#[from] plist::Error),
     #[error("Codesign error: {0}")]
-    Codesign(#[from] apple_codesign::AppleCodesignError),
+    Codesign(#[from] Box<apple_codesign::AppleCodesignError>),
     #[error("CodeSignBuilder error: {0}")]
-    CodeSignBuilder(#[from] apple_codesign::UniversalMachOError),
+    CodeSignBuilder(#[from] Box<apple_codesign::UniversalMachOError>),
     #[error("Certificate PEM error: {0}")]
     Pem(#[from] pem::PemError),
     #[error("X509 certificate error: {0}")]
@@ -85,6 +85,18 @@ pub enum Error {
     Slice(#[from] std::array::TryFromSliceError),
     #[error("Invalid key length for AES-GCM: {0}")]
     SHA2(#[from] sha2::digest::InvalidLength),
+}
+
+impl From<apple_codesign::AppleCodesignError> for Error {
+    fn from(error: apple_codesign::AppleCodesignError) -> Self {
+        Self::Codesign(Box::new(error))
+    }
+}
+
+impl From<apple_codesign::UniversalMachOError> for Error {
+    fn from(error: apple_codesign::UniversalMachOError) -> Self {
+        Self::CodeSignBuilder(Box::new(error))
+    }
 }
 
 pub fn client() -> Result<reqwest::Client, Error> {

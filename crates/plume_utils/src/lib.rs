@@ -52,11 +52,17 @@ pub enum Error {
     #[error("Idevice error: {0}")]
     Idevice(#[from] idevice::IdeviceError),
     #[error("Codesign error: {0}")]
-    Codesign(#[from] plume_core::AppleCodesignError),
+    Codesign(#[from] Box<plume_core::AppleCodesignError>),
     #[error("Other error: {0}")]
     Other(String),
     #[error("Image error: {0}")]
     Image(#[from] image::ImageError),
+}
+
+impl From<plume_core::AppleCodesignError> for Error {
+    fn from(error: plume_core::AppleCodesignError) -> Self {
+        Self::Codesign(Box::new(error))
+    }
 }
 
 pub trait PlistInfoTrait {
