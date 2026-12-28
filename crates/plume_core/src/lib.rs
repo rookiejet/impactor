@@ -6,7 +6,7 @@ pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, Uni
 
 pub use omnisette::AnisetteConfiguration;
 
-pub use utils::{CertificateIdentity, MachO, MachOExt, MobileProvision};
+pub use utils::{CertificateIdentity, MachO, MachOExt, MobileProvision, ProvisionMetadata};
 
 use thiserror::Error as ThisError;
 #[derive(Debug, ThisError)]
@@ -19,6 +19,14 @@ pub enum Error {
     CertificatePemMissing,
     #[error("Certificate error: {0}")]
     Certificate(String),
+    #[error("Invalid or incorrect .p12 password")]
+    PfxBadPassword,
+    #[error("Failed to parse .p12: {0}")]
+    PfxParse(String),
+    #[error("Certificate does not match provisioning profile")]
+    CertificateMismatch,
+    #[error("Certificate or provisioning profile expired")]
+    CertificateExpired,
     #[error("Developer API error {result_code} (HTTP {http_code:?}): {message} [URL: {url}]")]
     DeveloperApi {
         url: String,

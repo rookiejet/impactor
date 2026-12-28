@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use plume_core::Error;
 
-use crate::{GsaAccount, RefreshDevice};
+use crate::{CertificateRecord, GsaAccount, RefreshDevice};
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct AccountStore {
@@ -15,6 +15,10 @@ pub struct AccountStore {
     refreshes: HashMap<String, RefreshDevice>, // UDID -> RefreshDevice (apps?)
     #[serde(default)]
     locale: Option<String>, // None = system locale
+    #[serde(default)]
+    certificates: Vec<CertificateRecord>,
+    #[serde(default)]
+    selected_certificate: Option<String>, // CertificateRecord id
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -223,5 +227,83 @@ impl AccountStore {
     pub fn remove_refresh_device_sync(&mut self, udid: &str) -> Result<(), Error> {
         self.refreshes.remove(udid);
         self.save_sync()
+    }
+
+    pub fn certificates(&self) -> &[CertificateRecord] {
+        &self.certificates
+    }
+
+    pub fn get_certificate(&self, id: &str) -> Option<&CertificateRecord> {
+        self.certificates.iter().find(|c| c.id == id)
+    }
+
+    pub fn selected_certificate(&self) -> Option<&CertificateRecord> {
+        let id = self.selected_certificate.as_ref()?;
+        self.get_certificate(id)
+    }
+
+    pub fn selected_certificate_id(&self) -> Option<&str> {
+        self.selected_certificate.as_deref()
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.path
+            .as_ref()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub async fn certificates_add(&mut self, record: CertificateRecord) -> Result<(), Error> {
+        self.selected_certificate = Some(record.id.clone());
+        self.certificates.push(record);
+        self.save().await
+    }
+
+    pub fn certificates_add_sync(&mut self, record: CertificateRecord) -> Result<(), Error> {
+        self.selected_certificate = Some(record.id.clone());
+        self.certificates.push(record);
+        self.save_sync()
+    }
+
+    pub async fn certificates_remove(&mut self, id: &str) -> Result<(), Error> {
+        let data_dir = self.data_dir();
+        if let Some(record) = self.get_certificate(id).cloned() {
+            let _ = std::fs::remove_dir_all(record.dir(&data_dir));
+        }
+        self.certificates.retain(|c| c.id != id);
+        if self.selected_certificate.as_deref() == Some(id) {
+            self.selected_certificate = self.certificates.first().map(|c| c.id.clone());
+        }
+        self.save().await
+    }
+
+    pub fn certificates_remove_sync(&mut self, id: &str) -> Result<(), Error> {
+        let data_dir = self.data_dir();
+        if let Some(record) = self.get_certificate(id).cloned() {
+            let _ = std::fs::remove_dir_all(record.dir(&data_dir));
+        }
+        self.certificates.retain(|c| c.id != id);
+        if self.selected_certificate.as_deref() == Some(id) {
+            self.selected_certificate = self.certificates.first().map(|c| c.id.clone());
+        }
+        self.save_sync()
+    }
+
+    pub async fn certificate_select(&mut self, id: &str) -> Result<(), Error> {
+        if self.get_certificate(id).is_some() {
+            self.selected_certificate = Some(id.to_string());
+            self.save().await
+        } else {
+            Err(Error::Parse)
+        }
+    }
+
+    pub fn certificate_select_sync(&mut self, id: &str) -> Result<(), Error> {
+        if self.get_certificate(id).is_some() {
+            self.selected_certificate = Some(id.to_string());
+            self.save_sync()
+        } else {
+            Err(Error::Parse)
+        }
     }
 }

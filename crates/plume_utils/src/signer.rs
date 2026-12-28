@@ -72,7 +72,10 @@ impl Signer {
 
         let identifier = bundle.get_bundle_identifier();
 
-        if self.options.mode != SignerMode::Adhoc && self.options.custom_identifier.is_none() {
+        if self.options.mode != SignerMode::Adhoc
+            && self.options.mode != SignerMode::Certificate
+            && self.options.custom_identifier.is_none()
+        {
             if let (Some(identifier), Some(team_id)) = (identifier.as_ref(), team_id.as_ref()) {
                 self.options.custom_identifier = Some(format!("{identifier}.{team_id}"));
             }

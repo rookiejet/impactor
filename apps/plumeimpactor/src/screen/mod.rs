@@ -8,10 +8,10 @@ mod windows;
 use std::collections::VecDeque;
 
 use iced::Length::Fill;
-use iced::widget::operation::{focus_next,focus_previous};
-use iced::widget::{button, column, container, pick_list, row, stack, text};
 use iced::event::{self, Event, Status};
 use iced::keyboard::{self, Key, key};
+use iced::widget::operation::{focus_next, focus_previous};
+use iced::widget::{button, column, container, pick_list, row, stack, text};
 use iced::window;
 use iced::{Element, Subscription, Task};
 
@@ -37,7 +37,9 @@ pub enum Message {
     NavigateToScreen(ImpactorScreenType),
     NextScreen,
     PreviousScreen,
-    TabPressed { shift: bool },
+    TabPressed {
+        shift: bool,
+    },
 
     // Device management
     ComboBoxSelected(String),
@@ -464,8 +466,18 @@ impl Impactor {
                     if let general::Message::NavigateToInstaller(package) = msg {
                         let mut options = SignerOptions::default();
                         package.load_into_signer_options(&mut options);
+                        let (certificates, selected_cert) = match &self.account_store {
+                            Some(store) => (
+                                store.certificates().to_vec(),
+                                store.selected_certificate_id().map(|s| s.to_string()),
+                            ),
+                            None => (Vec::new(), None),
+                        };
+                        if options.certificate_id.is_none() {
+                            options.certificate_id = selected_cert;
+                        }
                         self.current_screen = ImpactorScreen::Installer(
-                            package::PackageScreen::new(Some(package), options),
+                            package::PackageScreen::new(Some(package), options, certificates),
                         );
                     } else if let general::Message::NavigateToUtilities = msg {
                         let rppairing_enabled = match &self.current_screen {
@@ -545,6 +557,38 @@ impl Impactor {
                                 log::error!("Failed to update auto-start: {err}");
                             }
                             Task::none()
+                        }
+                        settings::Message::CertSelect(id) => {
+                            if let Some(store) = &mut self.account_store {
+                                if let Err(e) = store.certificate_select_sync(&id) {
+                                    log::error!("Failed to select certificate: {:?}", e);
+                                } else {
+                                    self.account_store = Some(Self::init_account_store_sync());
+                                }
+                            }
+                            Task::none()
+                        }
+                        settings::Message::CertRemove(id) => {
+                            if let Some(store) = &mut self.account_store {
+                                if let Err(e) = store.certificates_remove_sync(&id) {
+                                    log::error!("Failed to remove certificate: {:?}", e);
+                                } else {
+                                    self.account_store = Some(Self::init_account_store_sync());
+                                }
+                            }
+                            Task::none()
+                        }
+                        settings::Message::CertImported(ref result) => {
+                            if let Ok(record) = result {
+                                if let Some(store) = &mut self.account_store {
+                                    if let Err(e) = store.certificates_add_sync(record.clone()) {
+                                        log::error!("Failed to store certificate: {:?}", e);
+                                    } else {
+                                        self.account_store = Some(Self::init_account_store_sync());
+                                    }
+                                }
+                            }
+                            screen.update(msg).map(Message::SettingsScreen)
                         }
                         settings::Message::FetchTeams(ref email) => {
                             if let Some(account_store) = &self.account_store {
@@ -831,7 +875,9 @@ impl Impactor {
                     ..
                 }),
                 Status::Ignored,
-            ) => Some(Message::TabPressed { shift: modifiers.shift() }),
+            ) => Some(Message::TabPressed {
+                shift: modifiers.shift(),
+            }),
             _ => None,
         });
 

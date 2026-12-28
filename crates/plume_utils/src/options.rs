@@ -26,6 +26,12 @@ pub struct SignerOptions {
     pub app: SignerApp,
     /// Apply autorefresh
     pub refresh: bool,
+    /// Imported certificate id to sign with (Certificate mode).
+    pub certificate_id: Option<String>,
+    /// Certificate mode: keep the app's original bundle id instead of
+    /// rewriting it to a per-app profile's id (Feather/Zsign behavior).
+    /// Installd may reject the result on strict iOS versions.
+    pub keep_original_bundle_id: bool,
 }
 
 impl Default for SignerOptions {
@@ -43,6 +49,8 @@ impl Default for SignerOptions {
             tweaks: None,
             app: SignerApp::Default,
             refresh: false,
+            certificate_id: None,
+            keep_original_bundle_id: true,
         }
     }
 }
@@ -107,6 +115,7 @@ impl std::fmt::Display for SignerInstallMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignerMode {
     Pem,
+    Certificate,
     Adhoc,
     None,
 }
@@ -121,6 +130,7 @@ impl std::fmt::Display for SignerMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SignerMode::Pem => write!(f, "Apple ID"),
+            SignerMode::Certificate => write!(f, "Certificate"),
             SignerMode::Adhoc => write!(f, "Adhoc"),
             SignerMode::None => write!(f, "No Modify"),
         }

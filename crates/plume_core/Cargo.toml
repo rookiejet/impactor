@@ -37,6 +37,14 @@ pem-rfc7468 = "0.7"
 rcgen = "0.12"
 sha1 = "0.10"             # p12
 p12-keystore = "0.2"      # p12 crate only supports legacy PKCS#12
+pkcs12 = { version = "0.1", features = ["kdf"] }
+pkcs8 = { version = "0.10", features = ["alloc", "encryption", "pkcs5"] }
+der = { version = "0.7", features = ["alloc"] }
+cms = "0.2"
+const-oid = "0.9"
+digest = "0.10"
+spki = "0.7"
+yasna = "0.5"
 # Forks
 apple-codesign = { version = "0.29.0", default-features = false }
 omnisette = { path = "../../3rdparty/omnisette", features = [

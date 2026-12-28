@@ -14,6 +14,8 @@ pub enum Message {
     UpdateCustomName(String),
     UpdateCustomIdentifier(String),
     UpdateCustomVersion(String),
+    SelectCertificate(Option<String>),
+    ToggleKeepOriginalBundleId(bool),
     ToggleMinimumOsVersion(bool),
     ToggleFileSharing(bool),
     ToggleIpadFullscreen(bool),
@@ -48,6 +50,7 @@ pub enum SelectionKind {
 #[derive(Debug, Clone)]
 pub struct PackageScreen {
     pub selected_package: Option<Package>,
+    pub certificates: Vec<plume_store::CertificateRecord>,
     pub options: SignerOptions,
     package_icon_handle: Option<image::Handle>,
     custom_icon_path: Option<PathBuf>,
@@ -55,7 +58,11 @@ pub struct PackageScreen {
 }
 
 impl PackageScreen {
-    pub fn new(package: Option<Package>, options: SignerOptions) -> Self {
+    pub fn new(
+        package: Option<Package>,
+        options: SignerOptions,
+        certificates: Vec<plume_store::CertificateRecord>,
+    ) -> Self {
         let package_icon_handle = package
             .as_ref()
             .and_then(|p| p.app_icon_data.as_ref())
@@ -66,6 +73,7 @@ impl PackageScreen {
 
         Self {
             selected_package: package,
+            certificates,
             options,
             package_icon_handle,
             custom_icon_path,
@@ -155,6 +163,14 @@ impl PackageScreen {
             }
             Message::UpdateSignerMode(mode) => {
                 self.options.mode = mode;
+                Task::none()
+            }
+            Message::SelectCertificate(id) => {
+                self.options.certificate_id = id;
+                Task::none()
+            }
+            Message::ToggleKeepOriginalBundleId(value) => {
+                self.options.keep_original_bundle_id = value;
                 Task::none()
             }
             Message::UpdateInstallMode(mode) => {
@@ -392,16 +408,80 @@ impl PackageScreen {
             .placeholder(t!("options_mode_desc")),
             text(t!("options_signing")).size(12),
             pick_list(
-                &[SignerMode::Pem, SignerMode::Adhoc, SignerMode::None][..],
+                &[
+                    SignerMode::Pem,
+                    SignerMode::Certificate,
+                    SignerMode::Adhoc,
+                    SignerMode::None,
+                ][..],
                 Some(self.options.mode),
                 Message::UpdateSignerMode
             )
             .style(appearance::s_pick_list)
             .placeholder(t!("options_signing_desc")),
+            self.view_certificate_picker(),
         ]
         .spacing(8)
         .width(Fill)
         .into()
+    }
+
+    fn view_certificate_picker(&self) -> Element<'_, Message> {
+        if self.options.mode != SignerMode::Certificate {
+            return column![].into();
+        }
+
+        if self.certificates.is_empty() {
+            return text(t!("settings_no_certificates")).size(12).into();
+        }
+
+        let current = self
+            .options
+            .certificate_id
+            .as_ref()
+            .and_then(|id| self.certificates.iter().find(|c| &c.id == id))
+            .cloned();
+
+        let mut picker = column![
+            text(t!("options_certificate")).size(12),
+            pick_list(
+                self.certificates.clone(),
+                current.clone(),
+                |cert: plume_store::CertificateRecord| {
+                    Message::SelectCertificate(Some(cert.id))
+                }
+            )
+            .style(appearance::s_pick_list)
+            .placeholder(t!("settings_no_certificates")),
+        ]
+        .spacing(8);
+
+        picker = picker.push(
+            checkbox(self.options.keep_original_bundle_id)
+                .label(t!("options_keep_bundle_id"))
+                .on_toggle(Message::ToggleKeepOriginalBundleId),
+        );
+
+        // Per-app profiles force one shared bundle id: every app signed
+        // with this certificate replaces the previous one on device.
+        if let Some(cert) = &current
+            && !cert.is_wildcard
+        {
+            let allowed = cert.bundle_id.as_deref().unwrap_or("profile bundle id");
+            picker = picker.push(
+                text(if self.options.keep_original_bundle_id {
+                    format!(
+                        "Original bundle ids kept; profile only allows {allowed} \
+                         (installd may reject)."
+                    )
+                } else {
+                    format!("Apps will be rewritten to {allowed} and replace each other on device.")
+                })
+                .size(11),
+            );
+        }
+
+        picker.into()
     }
 
     fn view_buttons(&self, has_device: bool) -> Element<'_, Message> {

@@ -5579,6 +5579,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der",
+ "pkcs5",
+ "rand_core 0.6.4",
  "spki",
 ]
 
@@ -5625,6 +5627,10 @@ dependencies = [
  "apple-codesign",
  "base64 0.22.1",
  "cbc 0.2.0",
+ "cms",
+ "const-oid 0.9.6",
+ "der",
+ "digest 0.10.7",
  "goblin",
  "hex",
  "hmac 0.13.0",
@@ -5634,6 +5640,8 @@ dependencies = [
  "pbkdf2 0.13.0",
  "pem",
  "pem-rfc7468",
+ "pkcs12",
+ "pkcs8",
  "plist",
  "rand 0.8.6",
  "rcgen",
@@ -5645,11 +5653,13 @@ dependencies = [
  "serde_json",
  "sha1 0.10.6",
  "sha2 0.11.0",
+ "spki",
  "srp",
  "thiserror 2.0.18",
  "tokio",
  "uuid",
  "x509-certificate",
+ "yasna",
 ]
 
 [[package]]
@@ -5665,6 +5675,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

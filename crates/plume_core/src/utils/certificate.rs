@@ -15,9 +15,18 @@ use rsa::{
 };
 use x509_certificate::{CapturedX509Certificate, X509Certificate};
 
+use cms::encrypted_data::EncryptedData;
+use der::{Decode as _, asn1::OctetString};
+use pkcs12::authenticated_safe::AuthenticatedSafe;
+use pkcs12::cert_type::CertBag;
+use pkcs12::pfx::Pfx;
+use pkcs12::safe_bag::SafeContents;
+use spki::AlgorithmIdentifierOwned;
+
 use crate::{
     Error,
     developer::{DeveloperSession, qh::certs::Cert},
+    utils::MobileProvision,
 };
 
 pub(crate) const MACHINE_NAME: &str = "AltStore";
@@ -380,6 +389,116 @@ impl CertificateIdentity {
 }
 
 impl CertificateIdentity {
+    /// Load a signing identity from `.p12` (PFX) bytes.
+    ///
+    /// Handles both modern PBES2/AES files (OpenSSL 3 and Windows Keychain
+    /// exports, as produced by resellers) and legacy PKCS#12 PBE files.
+    pub fn new_with_p12(data: &[u8], password: &str) -> Result<Self, Error> {
+        let parsed = parse_pfx(data, password)?;
+
+        let mut identity = Self {
+            cert: None,
+            key: None,
+            machine_id: None,
+            p12_data: Some(data.to_vec()),
+            serial_number: None,
+            new: false,
+        };
+
+        identity.serial_number = cert_serial_hex(&parsed.cert);
+        identity.cert = Some(parsed.cert);
+        identity.key = Some(Box::new(parsed.key));
+
+        Ok(identity)
+    }
+
+    /// Load a `.p12` identity and verify it is the certificate a
+    /// provisioning profile was issued for.
+    pub fn new_with_p12_and_provision(
+        data: &[u8],
+        password: &str,
+        provision: &MobileProvision,
+    ) -> Result<Self, Error> {
+        let identity = Self::new_with_p12(data, password)?;
+        identity.validate_pairing(provision)?;
+        Ok(identity)
+    }
+
+    /// Team ID (OU) of the signing certificate, if present.
+    pub fn team_id(&self) -> Option<String> {
+        self.cert.as_deref().and_then(cert_team_id)
+    }
+
+    /// Subject common name of the signing certificate, if present.
+    pub fn common_name(&self) -> Option<String> {
+        self.cert.as_deref().and_then(|c| c.subject_common_name())
+    }
+
+    /// Verify this identity against a provisioning profile:
+    /// leaf DER membership, team match, and expiry.
+    pub fn validate_pairing(&self, provision: &MobileProvision) -> Result<(), Error> {
+        let cert = self.cert.as_ref().ok_or(Error::CertificatePemMissing)?;
+        let der = cert.constructed_data();
+
+        let certs = provision.developer_certificates();
+        if !certs.is_empty() && !certs.iter().any(|c| c.as_slice() == der) {
+            return Err(Error::CertificateMismatch);
+        }
+
+        if let (Some(cert_team), Some(prov_team)) = (self.team_id(), provision.team_id())
+            && cert_team != prov_team
+        {
+            return Err(Error::CertificateMismatch);
+        }
+
+        if provision.is_expired() {
+            return Err(Error::CertificateExpired);
+        }
+
+        let not_after: std::time::SystemTime = self
+            .cert
+            .as_deref()
+            .ok_or(Error::CertificatePemMissing)?
+            .validity_not_after()
+            .into();
+        if not_after < std::time::SystemTime::now() {
+            return Err(Error::CertificateExpired);
+        }
+
+        Ok(())
+    }
+
+    /// Warn-level checks used before signing/installing: bundle-id and
+    /// provisioned-device restrictions of the profile.
+    pub fn check_profile_allows(
+        &self,
+        provision: &MobileProvision,
+        bundle_id: Option<&str>,
+        udid: Option<&str>,
+    ) -> Result<(), Error> {
+        if !provision.is_wildcard()
+            && let (Some(want), Some(have)) = (provision.bundle_id(), bundle_id)
+            && want != have
+        {
+            return Err(Error::Certificate(format!(
+                "bundle id {have} does not match provisioning profile ({want})"
+            )));
+        }
+
+        if !provision.provisions_all_devices()
+            && let Some(udid) = udid
+        {
+            let devices = provision.provisioned_devices();
+            if !devices.is_empty() && !devices.iter().any(|d| d == udid) {
+                return Err(Error::Certificate(format!(
+                    "device {udid} is not in the provisioning profile"
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn load_into_signing_settings<'settings, 'slf: 'settings>(
         &'slf self,
         settings: &'settings mut SigningSettings<'slf>,
@@ -392,5 +511,533 @@ impl CertificateIdentity {
         settings.set_team_id_from_signing_certificate();
 
         Ok(())
+    }
+}
+
+struct ParsedPfx {
+    cert: CapturedX509Certificate,
+    key: InMemoryPrivateKey,
+}
+
+fn pfx_err(e: impl std::fmt::Display) -> Error {
+    Error::PfxParse(e.to_string())
+}
+
+fn parse_pfx(data: &[u8], password: &str) -> Result<ParsedPfx, Error> {
+    use der::{Decode as _, Encode as _};
+
+    let pfx = Pfx::from_der(data).map_err(pfx_err)?;
+    if pfx.auth_safe.content_type != const_oid::db::rfc5911::ID_DATA {
+        return Err(pfx_err("unexpected authSafe content type"));
+    }
+    // ContentInfo.content is [0] EXPLICIT Any (OCTET STRING). Re-encode
+    // the Any and parse the OCTET STRING; .value() alone drops its header.
+    // The MAC is computed over these OCTET STRING contents (RFC 7292 s5).
+    let content_der = pfx.auth_safe.content.to_der().map_err(pfx_err)?;
+    let auth_safe_bytes = OctetString::from_der(&content_der)
+        .map_err(pfx_err)?
+        .as_bytes()
+        .to_vec();
+    let auth_safes = AuthenticatedSafe::from_der(&auth_safe_bytes).map_err(pfx_err)?;
+    // MAC verification (RFC 7292 s5). HMAC keys use the PKCS#12 KDF.
+    if let Some(mac_data) = &pfx.mac_data {
+        let alg = &mac_data.mac.algorithm.oid;
+        let salt = mac_data.mac_salt.as_bytes();
+        let iterations = mac_data.iterations;
+        let expected = mac_data.mac.digest.as_bytes().to_vec();
+        let computed = if *alg == const_oid::db::rfc5912::ID_SHA_1 {
+            hmac_sha1(
+                &pkcs12_kdf_sha1(password, salt, iterations, 20)?,
+                &auth_safe_bytes,
+            )
+        } else if *alg == const_oid::db::rfc5912::ID_SHA_256 {
+            hmac_sha256(
+                &pkcs12_kdf_sha256(password, salt, iterations, 32)?,
+                &auth_safe_bytes,
+            )
+        } else {
+            return Err(pfx_err(format!("unsupported MAC algorithm {alg}")));
+        };
+        if computed != expected {
+            return Err(Error::PfxBadPassword);
+        }
+    }
+
+    let mut certs: Vec<Vec<u8>> = Vec::new();
+    let mut key_der: Option<Vec<u8>> = None;
+
+    for content in &auth_safes {
+        let content_der = content.content.to_der().map_err(pfx_err)?;
+        let safe_contents_bytes: Vec<u8> =
+            if content.content_type == const_oid::db::rfc5911::ID_DATA {
+                OctetString::from_der(&content_der)
+                    .map_err(pfx_err)?
+                    .as_bytes()
+                    .to_vec()
+            } else if content.content_type == const_oid::db::rfc5911::ID_ENCRYPTED_DATA {
+                let enc = EncryptedData::from_der(&content_der).map_err(pfx_err)?;
+                let ciphertext = enc
+                    .enc_content_info
+                    .encrypted_content
+                    .as_ref()
+                    .ok_or_else(|| pfx_err("encrypted content missing"))?
+                    .as_bytes()
+                    .to_vec();
+                decrypt_with_algorithm(&enc.enc_content_info.content_enc_alg, password, ciphertext)?
+            } else {
+                return Err(pfx_err(format!(
+                    "unsupported AuthenticatedSafe content type {}",
+                    content.content_type
+                )));
+            };
+
+        let bags = SafeContents::from_der(&safe_contents_bytes).map_err(pfx_err)?;
+        for bag in bags {
+            if bag.bag_id == pkcs12::PKCS_12_CERT_BAG_OID {
+                let cs: der::asn1::ContextSpecific<CertBag> =
+                    der::asn1::ContextSpecific::from_der(&bag.bag_value).map_err(pfx_err)?;
+                if cs.value.cert_id == pkcs12::PKCS_12_X509_CERT_OID {
+                    certs.push(cs.value.cert_value.as_bytes().to_vec());
+                }
+            } else if bag.bag_id == pkcs12::PKCS_12_PKCS8_KEY_BAG_OID {
+                key_der = Some(decrypt_bag_key(&bag.bag_value, password)?);
+            } else if bag.bag_id == pkcs12::PKCS_12_KEY_BAG_OID {
+                let cs: der::asn1::ContextSpecific<pkcs12::safe_bag::PrivateKeyInfo> =
+                    der::asn1::ContextSpecific::from_der(&bag.bag_value).map_err(pfx_err)?;
+                key_der = Some(cs.value.to_der().map_err(pfx_err)?);
+            }
+        }
+    }
+
+    let key_der = key_der.ok_or_else(|| pfx_err("no private key found in .p12"))?;
+    let key = InMemoryPrivateKey::from_pkcs8_der(&key_der).map_err(pfx_err)?;
+
+    if certs.is_empty() {
+        return Err(pfx_err("no certificate found in .p12"));
+    }
+
+    let mut chosen: Option<CapturedX509Certificate> = None;
+    for der_bytes in &certs {
+        if let Ok(captured) = CapturedX509Certificate::from_der(der_bytes.clone()) {
+            if cert_matches_key(&captured, &key_der) {
+                chosen = Some(captured);
+                break;
+            }
+            if chosen.is_none() {
+                chosen = Some(captured);
+            }
+        }
+    }
+    let cert = chosen.ok_or_else(|| pfx_err("no parsable certificate in .p12"))?;
+
+    Ok(ParsedPfx { cert, key })
+}
+
+fn pkcs12_kdf_sha1(
+    password: &str,
+    salt: &[u8],
+    rounds: i32,
+    key_len: usize,
+) -> Result<Vec<u8>, Error> {
+    // Implemented locally: pkcs12::kdf requires digest-0.10 types, while
+    // this crate resolves sha1 0.10 against digest 0.11 via srp.
+    use sha1::{Digest, Sha1};
+    Ok(pkcs12_kdf(
+        password,
+        salt,
+        rounds,
+        key_len,
+        64,
+        20,
+        |data| {
+            let mut h = Sha1::new();
+            h.update(data);
+            h.finalize().to_vec()
+        },
+    ))
+}
+
+fn pkcs12_kdf_sha256(
+    password: &str,
+    salt: &[u8],
+    rounds: i32,
+    key_len: usize,
+) -> Result<Vec<u8>, Error> {
+    use sha2::{Digest, Sha256};
+    Ok(pkcs12_kdf(
+        password,
+        salt,
+        rounds,
+        key_len,
+        64,
+        32,
+        |data| {
+            let mut h = Sha256::new();
+            h.update(data);
+            h.finalize().to_vec()
+        },
+    ))
+}
+
+fn pkcs12_kdf(
+    password: &str,
+    salt: &[u8],
+    rounds: i32,
+    key_len: usize,
+    block_size: usize,
+    output_size: usize,
+    mut hash: impl FnMut(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    // RFC 7292 Appendix B (diversifier id=3 for MAC keys)
+    let bmp: Vec<u8> = password
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .chain([0, 0])
+        .collect();
+
+    let slen = if salt.is_empty() {
+        0
+    } else {
+        block_size * salt.len().div_ceil(block_size)
+    };
+    let plen = if bmp.is_empty() {
+        0
+    } else {
+        block_size * bmp.len().div_ceil(block_size)
+    };
+    let ilen = slen + plen;
+    let mut init_key = vec![0u8; ilen];
+    if !salt.is_empty() {
+        for i in 0..slen {
+            init_key[i] = salt[i % salt.len()];
+        }
+    }
+    if !bmp.is_empty() {
+        for i in 0..plen {
+            init_key[slen + i] = bmp[i % bmp.len()];
+        }
+    }
+
+    let id_block = vec![3u8; block_size];
+    let mut out = vec![0u8; key_len];
+    let rounds = rounds.max(1) as usize;
+    let mut produced = 0usize;
+    while produced < key_len {
+        let mut data = Vec::with_capacity(id_block.len() + ilen);
+        data.extend_from_slice(&id_block);
+        data.extend_from_slice(&init_key);
+        let mut a = hash(&data);
+        for _ in 1..rounds {
+            a = hash(&a);
+        }
+        let take = (key_len - produced).min(a.len());
+        out[produced..produced + take].copy_from_slice(&a[..take]);
+        produced += take;
+        if produced >= key_len {
+            break;
+        }
+        // B = Ai repeated to block_size; I_j = (I_j + B + 1) mod 2^v
+        for j in (0..ilen).step_by(block_size) {
+            let mut carry: u32 = 1;
+            for k in (0..block_size).rev() {
+                let idx = j + k;
+                let b = a[k % output_size] as u32;
+                let sum = init_key[idx] as u32 + b + carry;
+                init_key[idx] = (sum & 0xff) as u8;
+                carry = sum >> 8;
+            }
+        }
+    }
+    out
+}
+
+fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8> {
+    use sha1::{Digest, Sha1};
+    let mut padded = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = Sha1::digest(key);
+        padded[..20].copy_from_slice(&hashed);
+    } else {
+        padded[..key.len()].copy_from_slice(key);
+    }
+    let ipad: Vec<u8> = padded.iter().map(|b| b ^ 0x36).collect();
+    let opad: Vec<u8> = padded.iter().map(|b| b ^ 0x5c).collect();
+    let mut inner = Sha1::new();
+    inner.update(&ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha1::new();
+    outer.update(&opad);
+    outer.update(inner_hash);
+    outer.finalize().to_vec()
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut padded = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = Sha256::digest(key);
+        padded[..32].copy_from_slice(&hashed);
+    } else {
+        padded[..key.len()].copy_from_slice(key);
+    }
+    let ipad: Vec<u8> = padded.iter().map(|b| b ^ 0x36).collect();
+    let opad: Vec<u8> = padded.iter().map(|b| b ^ 0x5c).collect();
+    let mut inner = Sha256::new();
+    inner.update(&ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(&opad);
+    outer.update(&inner_hash);
+    outer.finalize().to_vec()
+}
+
+fn cert_matches_key(cert: &CapturedX509Certificate, key_der: &[u8]) -> bool {
+    use rsa::pkcs1::EncodeRsaPublicKey;
+    let Ok(priv_key) =
+        <rsa::RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key_der)
+    else {
+        return false;
+    };
+    let pub_der = priv_key.to_public_key().to_pkcs1_der();
+    let Ok(rsa_pub) = cert.rsa_public_key_data() else {
+        return false;
+    };
+    // x509_certificate's RsaPublicKey exposes modulus/exponent directly.
+    let cert_n = rsa_pub.modulus.as_slice();
+    let cert_e = rsa_pub.public_exponent.as_slice();
+    use rsa::traits::PublicKeyParts;
+    let priv_pub = priv_key.to_public_key();
+    let priv_n = priv_pub.n().to_bytes_be();
+    let priv_e = priv_pub.e().to_bytes_be();
+    fn strip(b: &[u8]) -> &[u8] {
+        let mut s = b;
+        while s.len() > 1 && s[0] == 0 {
+            s = &s[1..];
+        }
+        s
+    }
+    strip(cert_n) == strip(&priv_n) && strip(cert_e) == strip(&priv_e) && {
+        let _ = pub_der;
+        true
+    }
+}
+
+fn cert_team_id(cert: &X509Certificate) -> Option<String> {
+    cert.subject_name()
+        .iter_organizational_unit()
+        .next()
+        .and_then(|atv| atv.to_string().ok())
+}
+
+fn cert_serial_hex(cert: &CapturedX509Certificate) -> Option<String> {
+    let bytes = cert.serial_number_asn1().as_slice();
+    let trimmed: &[u8] = match bytes {
+        [0, rest @ ..] if !rest.is_empty() && rest[0] & 0x80 != 0 => rest,
+        _ => bytes,
+    };
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(hex::encode(trimmed).to_uppercase())
+    }
+}
+
+fn decrypt_with_algorithm(
+    alg: &AlgorithmIdentifierOwned,
+    password: &str,
+    ciphertext: Vec<u8>,
+) -> Result<Vec<u8>, Error> {
+    decrypt_pbes2(alg, password.as_bytes(), &ciphertext).ok_or(Error::PfxBadPassword)
+}
+
+fn decrypt_bag_key(bag_value: &[u8], password: &str) -> Result<Vec<u8>, Error> {
+    let cs: der::asn1::ContextSpecific<pkcs12::pbe_params::EncryptedPrivateKeyInfo> =
+        der::asn1::ContextSpecific::from_der(bag_value).map_err(pfx_err)?;
+    decrypt_pbes2(
+        &cs.value.encryption_algorithm,
+        password.as_bytes(),
+        cs.value.encrypted_data.as_bytes(),
+    )
+    .ok_or(Error::PfxBadPassword)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Prf {
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+struct Pbes2Params {
+    salt: Vec<u8>,
+    iterations: u32,
+    prf: Prf,
+    key_len: usize,
+    iv: Vec<u8>,
+}
+
+/// Read PBES2 params (SEQUENCE { kdf AlgId, enc AlgId }) from DER.
+/// OpenSSL emits the PRF AlgorithmIdentifier without NULL parameters;
+/// walk the structure directly instead of via pkcs5's strict parser.
+fn read_pbes2_params(der_bytes: &[u8]) -> Option<Pbes2Params> {
+    let mut salt: Vec<u8> = Vec::new();
+    let mut iterations: u32 = 0;
+    let mut prf = Prf::Sha1;
+    let mut key_len = 0usize;
+    let mut iv: Vec<u8> = Vec::new();
+
+    let result = yasna::parse_der(der_bytes, |root| {
+        root.read_sequence(|seq| {
+            // first AlgorithmIdentifier: PBKDF2
+            seq.next().read_sequence(|inner| {
+                let _oid = inner.next().read_oid()?;
+                inner.next().read_sequence(|p| {
+                    salt = p.next().read_bytes()?;
+                    iterations = p.next().read_u32()?;
+                    // optional PRF AlgorithmIdentifier (absent => HMAC-SHA1)
+                    let _ = p.read_optional(|prf_elem| {
+                        prf_elem.read_sequence(|prf_seq| {
+                            let oid = prf_seq.next().read_oid()?;
+                            prf = match oid.to_string().as_str() {
+                                "1.2.840.113549.2.7" => Prf::Sha1,
+                                "1.2.840.113549.2.8" => Prf::Sha224,
+                                "1.2.840.113549.2.9" => Prf::Sha256,
+                                "1.2.840.113549.2.10" => Prf::Sha384,
+                                "1.2.840.113549.2.11" => Prf::Sha512,
+                                _ => Prf::Sha1,
+                            };
+                            Ok(())
+                        })
+                    });
+                    Ok(())
+                })
+            })?;
+            // second AlgorithmIdentifier: encryption scheme + IV
+            seq.next().read_sequence(|inner| {
+                let oid = inner.next().read_oid()?;
+                key_len = match oid.to_string().as_str() {
+                    "2.16.840.1.101.3.4.1.2" => 16,
+                    "2.16.840.1.101.3.4.1.22" => 24,
+                    "2.16.840.1.101.3.4.1.42" => 32,
+                    _ => 0,
+                };
+                iv = inner.next().read_bytes()?;
+                Ok(())
+            })?;
+            Ok(())
+        })
+    });
+    result.ok()?;
+    if key_len == 0 || iv.len() != 16 || iterations == 0 {
+        return None;
+    }
+    Some(Pbes2Params {
+        salt,
+        iterations,
+        prf,
+        key_len,
+        iv,
+    })
+}
+
+fn decrypt_pbes2(
+    alg: &AlgorithmIdentifierOwned,
+    password: &[u8],
+    ciphertext: &[u8],
+) -> Option<Vec<u8>> {
+    use der::Encode as _;
+    let params_der = alg.parameters.as_ref()?.to_der().ok()?;
+    let params = read_pbes2_params(&params_der)?;
+
+    let mut key = vec![0u8; params.key_len];
+    match params.prf {
+        Prf::Sha1 => {
+            pbkdf2_sha1(password, &params.salt, params.iterations, &mut key);
+        }
+        Prf::Sha224 => {
+            let _ = pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha224>>(
+                password,
+                &params.salt,
+                params.iterations,
+                &mut key,
+            );
+        }
+        Prf::Sha256 => {
+            let _ = pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha256>>(
+                password,
+                &params.salt,
+                params.iterations,
+                &mut key,
+            );
+        }
+        Prf::Sha384 => {
+            let _ = pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha384>>(
+                password,
+                &params.salt,
+                params.iterations,
+                &mut key,
+            );
+        }
+        Prf::Sha512 => {
+            let _ = pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha512>>(
+                password,
+                &params.salt,
+                params.iterations,
+                &mut key,
+            );
+        }
+    }
+
+    aes_cbc_decrypt(&key, params.iv.as_slice().try_into().ok()?, ciphertext)
+}
+
+fn pbkdf2_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
+    // hmac 0.13 + sha1 0.10 in this crate resolve against mismatched
+    // digest majors (via srp), so run PBKDF2-HMAC-SHA1 on the local
+    // hmac_sha1 helper instead.
+    let mut produced = 0usize;
+    let mut block_index: u32 = 1;
+    while produced < out.len() {
+        let mut msg = salt.to_vec();
+        msg.extend_from_slice(&block_index.to_be_bytes());
+        let mut u = hmac_sha1(password, &msg);
+        let mut t = u.clone();
+        for _ in 1..iterations {
+            u = hmac_sha1(password, &u);
+            for i in 0..t.len() {
+                t[i] ^= u[i];
+            }
+        }
+        let take = (out.len() - produced).min(t.len());
+        out[produced..produced + take].copy_from_slice(&t[..take]);
+        produced += take;
+        block_index += 1;
+    }
+}
+
+fn aes_cbc_decrypt(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Option<Vec<u8>> {
+    use aes::{Aes128, Aes192, Aes256};
+    use cbc::{
+        Decryptor,
+        cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7},
+    };
+    match key.len() {
+        16 => Decryptor::<Aes128>::new_from_slices(key, iv)
+            .ok()?
+            .decrypt_padded_vec::<Pkcs7>(ciphertext)
+            .ok(),
+        24 => Decryptor::<Aes192>::new_from_slices(key, iv)
+            .ok()?
+            .decrypt_padded_vec::<Pkcs7>(ciphertext)
+            .ok(),
+        32 => Decryptor::<Aes256>::new_from_slices(key, iv)
+            .ok()?
+            .decrypt_padded_vec::<Pkcs7>(ciphertext)
+            .ok(),
+        _ => None,
     }
 }

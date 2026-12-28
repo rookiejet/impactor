@@ -23,6 +23,23 @@ pub struct SignArgs {
     /// PEM files for certificate and private key
     #[arg(long = "pem", value_name = "PEM", num_args = 1..)]
     pub pem_files: Option<Vec<PathBuf>>,
+    /// .p12/PFX file containing an imported signing identity
+    #[arg(long = "p12", value_name = "P12")]
+    pub p12_file: Option<PathBuf>,
+    /// Password for the .p12 file (or PLUME_P12_PASSWORD env var)
+    #[arg(long = "p12-password", value_name = "PASSWORD")]
+    pub p12_password: Option<String>,
+    /// Password file for the .p12 file
+    #[arg(long = "p12-password-file", value_name = "PASSWORD_FILE")]
+    pub p12_password_file: Option<PathBuf>,
+    /// Keep the app's original bundle id with --p12 (default; use
+    /// --rewrite-bundle-id to rewrite it to a per-app profile's id)
+    #[arg(long = "keep-original-bundle-id", default_value_t = true, action = clap::ArgAction::SetTrue)]
+    pub keep_original_bundle_id: bool,
+    /// Rewrite the bundle id to a per-app profile's id with --p12
+    /// (overrides --keep-original-bundle-id; apps then replace each other)
+    #[arg(long = "rewrite-bundle-id", conflicts_with = "keep_original_bundle_id")]
+    pub rewrite_bundle_id: bool,
     /// Use Apple ID credentials for signing
     #[arg(long = "apple-id")]
     pub apple_id: bool,
@@ -57,17 +74,34 @@ pub struct SignArgs {
 }
 
 pub async fn execute(args: SignArgs) -> Result<()> {
-    if !args.package.is_dir() && !args.apple_id && args.output.is_none() {
+    if !args.package.is_dir()
+        && !args.apple_id
+        && !args.register_and_install
+        && args.output.is_none()
+    {
         return Err(anyhow::anyhow!(
-            "-o/--output is required when signing an .ipa without --apple-id (ad-hoc mode)."
+            "-o/--output is required when signing an .ipa without --apple-id and without --register-and-install."
         ));
     }
+
+    let p12_password = if let Some(pw) = args.p12_password.clone() {
+        pw
+    } else if let Some(path) = &args.p12_password_file {
+        std::fs::read_to_string(path)?
+            .trim_end_matches(['\r', '\n'])
+            .to_string()
+    } else {
+        std::env::var("PLUME_P12_PASSWORD")
+            .map(|v| v.trim_end_matches(['\r', '\n']).to_string())
+            .unwrap_or_default()
+    };
 
     let mut options = SignerOptions {
         custom_identifier: args.bundle_identifier,
         custom_name: args.name,
         custom_version: args.version,
         tweaks: args.tweaks,
+        keep_original_bundle_id: !args.rewrite_bundle_id,
         ..Default::default()
     };
 
@@ -85,7 +119,22 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         (bundle, Some(pkg))
     };
 
-    let (mut signer, team_id_opt) = if let Some(ref pem_files) = args.pem_files {
+    let (mut signer, team_id_opt) = if let Some(ref p12_path) = args.p12_file {
+        let p12_data = tokio::fs::read(p12_path).await?;
+        let provision = match &args.provisioning_files {
+            Some(path) => Some(MobileProvision::load_with_path(path)?),
+            None => None,
+        };
+        let cert_identity = match &provision {
+            Some(prov) => {
+                CertificateIdentity::new_with_p12_and_provision(&p12_data, &p12_password, prov)?
+            }
+            None => CertificateIdentity::new_with_p12(&p12_data, &p12_password)?,
+        };
+
+        options.mode = SignerMode::Certificate;
+        (Signer::new(Some(cert_identity), options), None)
+    } else if let Some(ref pem_files) = args.pem_files {
         let cert_identity = CertificateIdentity::new_with_paths(Some(pem_files.clone())).await?;
 
         options.mode = SignerMode::Pem;

@@ -379,6 +379,113 @@ pub(crate) async fn run_installation(
             options = signer.options.clone();
             package_file = bundle;
         }
+        SignerMode::Certificate => {
+            let data_path = crate::defaults::get_data_path();
+            let record = options
+                .certificate_id
+                .as_ref()
+                .and_then(|id| store.as_ref().and_then(|s| s.get_certificate(id).cloned()))
+                .or_else(|| {
+                    store
+                        .as_ref()
+                        .and_then(|s| s.selected_certificate().cloned())
+                })
+                .ok_or_else(|| {
+                    "No imported certificate selected. Import one in Settings.".to_string()
+                })?;
+
+            send("Loading imported certificate...".to_string(), 30);
+
+            let identity = record
+                .load_identity(&data_path)
+                .map_err(|e| e.to_string())?;
+            let provision = record
+                .load_provision(&data_path)
+                .map_err(|e| e.to_string())?;
+
+            identity
+                .validate_pairing(&provision)
+                .map_err(|e| e.to_string())?;
+
+            send("Extracting package...".to_string(), 50);
+
+            let bundle = package.get_package_bundle().map_err(|e| e.to_string())?;
+
+            // For a per-app (non-wildcard) profile, installd only accepts
+            // the profile's bundle id, so the app must be rewritten to it.
+            // That id is shared by every app signed with this profile, so
+            // warn loudly: installing replaces whatever app already holds
+            // that id on the device. Rewriting is skipped when a custom
+            // identifier is set (installd will then reject unless it matches).
+            let mut signer_options = options.clone();
+            if !provision.is_wildcard() {
+                let current_id = signer_options
+                    .custom_identifier
+                    .clone()
+                    .or_else(|| bundle.get_bundle_identifier());
+                if let Some(profile_id) = provision.bundle_id()
+                    && current_id.as_deref() != Some(profile_id.as_str())
+                {
+                    if signer_options.keep_original_bundle_id {
+                        send(
+                            format!(
+                                "Warning: keeping bundle id {:?} but profile only allows \
+                                 {profile_id}; installd may reject this app...",
+                                current_id.as_deref().unwrap_or("?")
+                            ),
+                            55,
+                        );
+                        log::warn!(
+                            "Certificate profile {profile_id}: keeping original bundle id \
+                             {current_id:?} (installd may reject)"
+                        );
+                    } else if signer_options.custom_identifier.is_none() {
+                        send(
+                            format!(
+                                "Warning: profile only allows {profile_id}; rewriting \
+                                 bundle id will REPLACE any installed app with that id..."
+                            ),
+                            55,
+                        );
+                        log::warn!(
+                            "Certificate profile {profile_id}: rewriting {current_id:?} \
+                             (will replace any installed app with that bundle id)"
+                        );
+                        signer_options.custom_identifier = Some(profile_id);
+                    }
+                }
+            }
+
+            // Device restriction: warn but still attempt (installd has the
+            // final word; Export mode has no device at all).
+            if let Some(dev) = &device {
+                if let Err(e) = identity.check_profile_allows(
+                    &provision,
+                    signer_options.custom_identifier.as_deref(),
+                    Some(&dev.udid),
+                ) {
+                    send(format!("Warning: {e}"), 60);
+                    log::warn!("Certificate profile check: {e}");
+                }
+            }
+
+            let mut signer = Signer::new(Some(identity), signer_options);
+            signer.provisioning_files = vec![provision];
+
+            send("Signing package...".to_string(), 70);
+
+            signer
+                .modify_bundle(&bundle, &None)
+                .await
+                .map_err(|e| e.to_string())?;
+            signer
+                .sign_bundle(&bundle)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            options = signer.options.clone();
+            package_file = bundle;
+        }
         SignerMode::Adhoc => {
             send("Extracting package...".to_string(), 50);
 
@@ -413,6 +520,35 @@ pub(crate) async fn run_installation(
         SignerInstallMode::Install => {
             if let Some(dev) = &device {
                 if !dev.is_mac {
+                    // Certificate mode forces per-app-profile bundle ids,
+                    // so a second app overwrites the first by design.
+                    // Surface that before handing off to installd.
+                    if options.mode == SignerMode::Certificate {
+                        let target_id = options
+                            .custom_identifier
+                            .clone()
+                            .or_else(|| package_file.get_bundle_identifier());
+                        if let Some(target_id) = &target_id {
+                            match dev.is_app_installed(target_id).await {
+                                Ok(true) => {
+                                    send(
+                                        format!(
+                                            "Warning: {target_id} is already installed; \
+                                             installing will replace it..."
+                                        ),
+                                        65,
+                                    );
+                                }
+                                Ok(false) => {}
+                                Err(e) => {
+                                    log::warn!(
+                                        "Could not check installed apps for overwrite warning: {e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+
                     send("Sending to device...".to_string(), 70);
 
                     let tx_clone = tx.clone();

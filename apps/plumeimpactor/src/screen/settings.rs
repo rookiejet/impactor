@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text};
+use iced::widget::{
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_input,
+};
 use iced::{Alignment, Element, Fill, Task};
 use plume_store::AccountStore;
 use rust_i18n::t;
@@ -31,6 +34,17 @@ pub enum Message {
     ToggleAutoStart(bool),
     SelectLocale(Option<String>),
     ResetAnisetteData,
+    // Imported certificates
+    CertPasswordChanged(String),
+    CertNicknameChanged(String),
+    CertPickP12,
+    CertPickProvision,
+    CertP12Picked(Option<PathBuf>),
+    CertProvisionPicked(Option<PathBuf>),
+    CertImport,
+    CertImported(Result<plume_store::CertificateRecord, String>),
+    CertSelect(String),
+    CertRemove(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +82,11 @@ impl std::fmt::Display for LocaleChoice {
 pub struct SettingsScreen {
     teams: HashMap<String, Vec<Team>>,
     loading_teams: Option<String>,
+    cert_p12_path: Option<PathBuf>,
+    cert_provision_path: Option<PathBuf>,
+    cert_password: String,
+    cert_nickname: String,
+    cert_status: Option<String>,
 }
 
 impl SettingsScreen {
@@ -75,6 +94,11 @@ impl SettingsScreen {
         Self {
             teams: HashMap::new(),
             loading_teams: None,
+            cert_p12_path: None,
+            cert_provision_path: None,
+            cert_password: String::new(),
+            cert_nickname: String::new(),
+            cert_status: None,
         }
     }
 
@@ -97,6 +121,82 @@ impl SettingsScreen {
                 let _ = std::fs::remove_file(path);
                 Task::none()
             }
+            Message::CertPasswordChanged(pw) => {
+                self.cert_password = pw;
+                Task::none()
+            }
+            Message::CertNicknameChanged(nick) => {
+                self.cert_nickname = nick;
+                Task::none()
+            }
+            Message::CertPickP12 => Task::perform(
+                async {
+                    rfd::FileDialog::new()
+                        .add_filter("Certificate (.p12)", &["p12", "pfx"])
+                        .pick_file()
+                },
+                Message::CertP12Picked,
+            ),
+            Message::CertPickProvision => Task::perform(
+                async {
+                    rfd::FileDialog::new()
+                        .add_filter("Provisioning profile", &["mobileprovision"])
+                        .pick_file()
+                },
+                Message::CertProvisionPicked,
+            ),
+            Message::CertP12Picked(path) => {
+                self.cert_p12_path = path;
+                Task::none()
+            }
+            Message::CertProvisionPicked(path) => {
+                self.cert_provision_path = path;
+                Task::none()
+            }
+            Message::CertImport => {
+                let (Some(p12), Some(prov)) =
+                    (self.cert_p12_path.clone(), self.cert_provision_path.clone())
+                else {
+                    self.cert_status = Some("Select both a .p12 and a .mobileprovision".into());
+                    return Task::none();
+                };
+                let password = if self.cert_password.is_empty() {
+                    None
+                } else {
+                    Some(self.cert_password.clone())
+                };
+                let nickname = if self.cert_nickname.is_empty() {
+                    None
+                } else {
+                    Some(self.cert_nickname.clone())
+                };
+                Task::perform(
+                    async move {
+                        let data_path = crate::defaults::get_data_path();
+                        plume_store::import_certificate_pair(
+                            &data_path, &p12, &prov, password, nickname,
+                        )
+                        .map_err(|e| e.to_string())
+                    },
+                    Message::CertImported,
+                )
+            }
+            Message::CertImported(result) => {
+                match result {
+                    Ok(_) => {
+                        self.cert_status = Some("Certificate imported".into());
+                        self.cert_p12_path = None;
+                        self.cert_provision_path = None;
+                        self.cert_password.clear();
+                        self.cert_nickname.clear();
+                    }
+                    Err(e) => {
+                        self.cert_status = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::CertSelect(_) | Message::CertRemove(_) => Task::none(),
             _ => Task::none(),
         }
     }
@@ -198,6 +298,8 @@ impl SettingsScreen {
             content = content.push(text(t!("settings_no_accounts_yet")));
         }
 
+        content = content.push(self.view_certificates(store));
+
         let auto_start_enabled = crate::startup::auto_start_enabled();
         content = content.push(self.view_auto_start_toggle(auto_start_enabled));
         content = content.push(self.view_language_picker(selected_locale));
@@ -213,6 +315,115 @@ impl SettingsScreen {
         );
 
         content.into()
+    }
+
+    fn view_certificates<'a>(&self, store: &'a AccountStore) -> Element<'a, Message> {
+        let mut certs: Vec<_> = store.certificates().iter().collect();
+        certs.sort_by_key(|c| c.created_at);
+
+        let selected_id = store.selected_certificate_id().map(|s| s.to_string());
+
+        let mut list =
+            column![text(t!("settings_certificates")).size(14)].spacing(appearance::THEME_PADDING);
+
+        if certs.is_empty() {
+            list = list.push(text(t!("settings_no_certificates")));
+        } else {
+            for cert in certs {
+                let marker = if selected_id.as_deref() == Some(&cert.id) {
+                    "[✓] "
+                } else {
+                    "[ ] "
+                };
+                let style = if selected_id.as_deref() == Some(&cert.id) {
+                    appearance::p_button
+                } else {
+                    appearance::s_button
+                };
+                let label = format!(
+                    "{marker}{} ({}){}{}",
+                    cert.display_name(),
+                    cert.team_id.as_deref().unwrap_or("?"),
+                    if cert.is_wildcard {
+                        " • wildcard"
+                    } else {
+                        ""
+                    },
+                    match &cert.expiration {
+                        Some(exp) => format!(" • exp {}", exp.format("%Y-%m-%d")),
+                        None => String::new(),
+                    }
+                );
+                let cert_id = cert.id.clone();
+                let remove_id = cert.id.clone();
+                list = list.push(
+                    row![
+                        button(text(label).size(appearance::THEME_FONT_SIZE))
+                            .on_press(Message::CertSelect(cert_id))
+                            .style(style)
+                            .width(Fill),
+                        button(appearance::icon(appearance::MINUS))
+                            .on_press(Message::CertRemove(remove_id))
+                            .style(appearance::s_button),
+                    ]
+                    .spacing(appearance::THEME_PADDING),
+                );
+            }
+        }
+
+        let p12_label = self
+            .cert_p12_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "No .p12 selected".to_string());
+        let prov_label = self
+            .cert_provision_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "No .mobileprovision selected".to_string());
+
+        list = list
+            .push(
+                row![
+                    button(text(p12_label).size(12))
+                        .on_press(Message::CertPickP12)
+                        .style(appearance::s_button)
+                        .width(Fill),
+                    button(text(prov_label).size(12))
+                        .on_press(Message::CertPickProvision)
+                        .style(appearance::s_button)
+                        .width(Fill),
+                ]
+                .spacing(appearance::THEME_PADDING),
+            )
+            .push(
+                text_input("Password (optional)", &self.cert_password)
+                    .secure(true)
+                    .on_input(Message::CertPasswordChanged)
+                    .padding(8),
+            )
+            .push(
+                text_input("Nickname (optional)", &self.cert_nickname)
+                    .on_input(Message::CertNicknameChanged)
+                    .padding(8),
+            )
+            .push(
+                button(appearance::icon_text(
+                    appearance::PLUS,
+                    t!("settings_import_certificate"),
+                    None,
+                ))
+                .on_press(Message::CertImport)
+                .style(appearance::s_button),
+            );
+
+        if let Some(status) = &self.cert_status {
+            list = list.push(text(status.clone()).size(12));
+        }
+
+        list.into()
     }
 
     fn view_auto_start_toggle(&self, auto_start_enabled: bool) -> Element<'_, Message> {
