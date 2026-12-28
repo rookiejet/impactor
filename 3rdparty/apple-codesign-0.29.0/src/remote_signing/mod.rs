@@ -214,17 +214,6 @@ impl ServerMessage {
     }
 }
 
-/// Response messages seen from server.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-enum ServerPayload {
-    Error(ServerError),
-    Greeting(ServerGreeting),
-    SessionJoined(ServerJoined),
-    PeerMessage(ServerPeerMessage),
-    SessionClosed(ServerSessionClosed),
-}
-
 #[derive(Clone, Debug, Deserialize)]
 struct ServerError {
     code: String,
@@ -477,7 +466,7 @@ impl UnjoinedSigningClient {
         signing_cert: CapturedX509Certificate,
         certificates: Vec<CapturedX509Certificate>,
         default_server_url: String,
-    ) -> Result<SigningClient, RemoteSignError> {
+    ) -> Result<SigningClient<'_>, RemoteSignError> {
         // An error here could result in the peer hanging indefinitely because the session
         // is unjoined. Ideally we'd recover from this by attempting to join with an error.
         // However, we may not even be able to obtain the session ID since sometimes it is
@@ -566,7 +555,7 @@ impl UnjoinedSigningClient {
         signing_key: &dyn KeyInfoSigner,
         signing_cert: CapturedX509Certificate,
         certificates: Vec<CapturedX509Certificate>,
-    ) -> Result<SigningClient, RemoteSignError> {
+    ) -> Result<SigningClient<'_>, RemoteSignError> {
         let session_id = join_context.session_id.clone();
 
         warn!("joining session...");
@@ -811,7 +800,7 @@ impl PairedClient {
 
         let cert = res.as_signing_certificate()?;
 
-        if let Some(cert) = cert.certificates.get(0) {
+        if let Some(cert) = cert.certificates.first() {
             let cert_der = STANDARD_ENGINE.decode(&cert.certificate)?;
             let chain_der = cert
                 .chain
@@ -1027,7 +1016,7 @@ impl<'key> SigningClient<'key> {
 
         warn!(
             "creating signature for remote message: {}",
-            &request.message
+            request.message
         );
         let signature = self
             .signing_key

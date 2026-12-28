@@ -162,7 +162,7 @@ impl RefreshDaemon {
             .body(&format!(
                 "Started refreshing {} for {}",
                 app.name.as_deref().unwrap_or("???"),
-                &refresh_device.name
+                refresh_device.name
             ))
             .show()
             .ok();
@@ -246,7 +246,7 @@ impl RefreshDaemon {
             .body(&format!(
                 "Successfully refreshed {} for {}",
                 app.name.as_deref().unwrap_or("???"),
-                &refresh_device.name
+                refresh_device.name
             ))
             .show()
             .ok();
@@ -291,7 +291,7 @@ impl RefreshDaemon {
         let mut signer = Signer::new(Some(signing_identity), options);
 
         signer
-            .register_bundle(&bundle, session, &team_id.to_string(), true)
+            .register_bundle(&bundle, session, team_id, true)
             .await
             .map_err(|e| format!("Failed to register bundle: {}", e))?;
 
@@ -332,7 +332,7 @@ impl RefreshDaemon {
         let mut signer = Signer::new(None, options);
 
         signer
-            .register_bundle(&bundle, session, &team_id.to_string(), true)
+            .register_bundle(&bundle, session, team_id, true)
             .await
             .map_err(|e| format!("Failed to register bundle: {}", e))?;
 
@@ -360,7 +360,7 @@ impl RefreshDaemon {
         let provision = MobileProvision::load_with_path(&embedded_prov_path)
             .map_err(|e| format!("Failed to load mobile provision: {}", e))?;
 
-        let expiration_date = provision.expiration_date().clone();
+        let expiration_date = *provision.expiration_date();
         let scheduled_refresh = expiration_date
             .to_xml_format()
             .parse::<chrono::DateTime<chrono::Utc>>()

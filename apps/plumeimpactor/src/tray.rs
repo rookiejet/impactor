@@ -5,11 +5,11 @@ use tray_icon::{
 };
 
 pub(crate) fn build_tray_icon(menu: &Menu) -> TrayIcon {
-    let icon = load_icon();
+    #[allow(deprecated)]
     TrayIconBuilder::new()
         .with_menu(Box::new(menu.clone()))
         .with_tooltip(crate::APP_NAME)
-        .with_icon(icon)
+        .with_icon(load_icon())
         .with_icon_as_template(true)
         .build()
         .expect("Failed to build tray icon")
@@ -18,7 +18,7 @@ pub(crate) fn build_tray_icon(menu: &Menu) -> TrayIcon {
 fn load_icon() -> Icon {
     #[cfg(target_os = "windows")]
     let bytes = include_bytes!("./tray_colored.png");
-    #[cfg(all(not(target_os = "windows")))]
+    #[cfg(not(target_os = "windows"))]
     let bytes = include_bytes!("./tray.png");
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .expect("Failed to load icon bytes")
@@ -99,7 +99,7 @@ impl ImpactorTray {
                     let scheduled = app.scheduled_refresh.format("%H:%M %b %d").to_string();
 
                     let app_submenu = Submenu::new(
-                        &format!(
+                        format!(
                             "{} (Next: {})",
                             app.name.clone().unwrap_or("???".to_string()),
                             scheduled
@@ -149,7 +149,7 @@ impl ImpactorTray {
         self.action_map = action_map;
 
         if let Some(tray_icon) = &mut self.icon {
-            let _ = tray_icon.set_menu(Some(Box::new(self.menu.clone())));
+            tray_icon.set_menu(Some(Box::new(self.menu.clone())));
         }
     }
 

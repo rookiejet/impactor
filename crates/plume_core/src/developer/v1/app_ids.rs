@@ -9,8 +9,8 @@ use crate::Error;
 impl DeveloperSession {
     pub async fn v1_list_app_ids(
         &self,
-        team: &String,
-        filter: Option<&String>,
+        team: &str,
+        filter: Option<&str>,
     ) -> Result<AppIDsResponse, Error> {
         let endpoint = developer_endpoint!("/v1/bundleIds");
 
@@ -32,11 +32,7 @@ impl DeveloperSession {
         Ok(response_data)
     }
 
-    pub async fn v1_get_app_id(
-        &self,
-        team: &String,
-        app_id: &String,
-    ) -> Result<Option<AppID>, Error> {
+    pub async fn v1_get_app_id(&self, team: &str, app_id: &str) -> Result<Option<AppID>, Error> {
         let response_data = self.v1_list_app_ids(team, Some(app_id)).await?;
 
         let app_id = response_data
@@ -49,8 +45,8 @@ impl DeveloperSession {
 
     pub async fn v1_update_app_id(
         &self,
-        team: &String,
-        app_id: &String,
+        team: &str,
+        app_id: &str,
         capabilities: Vec<String>,
     ) -> Result<AppIDResponse, Error> {
         let response_data = self.v1_get_app_id(team, app_id).await?;

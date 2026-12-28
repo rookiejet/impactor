@@ -9,7 +9,7 @@ use pem_rfc7468::{LineEnding, encode_string};
 
 use rcgen::{DnType, KeyPair, PKCS_RSA_SHA256};
 use rsa::{
-    RsaPrivateKey,
+    PrivateKey as RsaPrivateKey,
     pkcs1::EncodeRsaPublicKey,
     pkcs8::{DecodePrivateKey, EncodePrivateKey},
 };
@@ -66,13 +66,13 @@ impl CertificateIdentity {
         session: &DeveloperSession,
         config_path: PathBuf,
         machine_name: Option<String>,
-        team_id: &String,
+        team_id: &str,
         is_export: bool,
         on_certificate_reset: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<Self, Error> {
         let machine_name = machine_name.unwrap_or_else(|| MACHINE_NAME.to_string());
 
-        let key_path = Self::key_dir(config_path, &team_id)?.join("key.pem");
+        let key_path = Self::key_dir(config_path, team_id)?.join("key.pem");
 
         let mut identity = Self {
             cert: None,
@@ -86,7 +86,7 @@ impl CertificateIdentity {
         // To same some unnecessary requests, we're going to list our certificates first here
         // then pass them into the necessary functions that need it, if the functions absolutely
         // need to request certificates (after submitting a CSR, for example), they can do so
-        let certs = session.qh_list_certs(&team_id).await?.certificates;
+        let certs = session.qh_list_certs(team_id).await?.certificates;
 
         // Only the key will be written to disk, certificate can just be gotten via the request
         // request we've made, by trying to match our public key with the requests public key
@@ -174,7 +174,7 @@ impl CertificateIdentity {
     }
 
     // <config_path>/keys/<team_id>
-    fn key_dir(path: PathBuf, team_id: &String) -> Result<PathBuf, Error> {
+    fn key_dir(path: PathBuf, team_id: &str) -> Result<PathBuf, Error> {
         let dir = path.join("keys").join(team_id);
 
         fs::create_dir_all(&dir)?;
@@ -265,19 +265,19 @@ impl CertificateIdentity {
         let pub_key_der_obj = priv_key.to_public_key().to_pkcs1_der()?.as_bytes().to_vec();
 
         for cert in certs {
-            if cert.machine_name.as_deref() == Some(machine_name) {
-                if let Some(cert_content) = &cert.cert_content {
-                    let parsed_cert = X509Certificate::from_der(&cert_content)?;
-                    if pub_key_der_obj == parsed_cert.public_key_data().as_ref() {
-                        // We need to save the machine_id for our P12
-                        if let Some(ref machine_id) = cert.machine_id {
-                            self.set_machine_id(machine_id.clone());
-                        }
-
-                        self.set_serial_number(cert.serial_number.clone());
-
-                        return Ok(Some(cert));
+            if cert.machine_name.as_deref() == Some(machine_name)
+                && let Some(cert_content) = &cert.cert_content
+            {
+                let parsed_cert = X509Certificate::from_der(cert_content)?;
+                if pub_key_der_obj == parsed_cert.public_key_data().as_ref() {
+                    // We need to save the machine_id for our P12
+                    if let Some(ref machine_id) = cert.machine_id {
+                        self.set_machine_id(machine_id.clone());
                     }
+
+                    self.set_serial_number(cert.serial_number.clone());
+
+                    return Ok(Some(cert));
                 }
             }
         }
@@ -288,8 +288,8 @@ impl CertificateIdentity {
     async fn request_new_certificate(
         &mut self,
         session: &DeveloperSession,
-        team_id: &String,
-        machine_name: &String,
+        team_id: &str,
+        machine_name: &str,
         certs: Vec<Cert>,
         mut on_certificate_reset: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<(Cert, RsaPrivateKey), Error> {
@@ -325,7 +325,7 @@ impl CertificateIdentity {
         // an error
         let cert_id = loop {
             match session
-                .qh_submit_cert_csr(&team_id, cert_csr.clone(), machine_name)
+                .qh_submit_cert_csr(team_id, cert_csr.clone(), machine_name)
                 .await
             {
                 Ok(id) => break id,
@@ -334,12 +334,12 @@ impl CertificateIdentity {
                     if matches!(&e, Error::DeveloperApi { result_code, .. } if *result_code == 7460)
                     {
                         if !warned_about_reset {
-                            if let Some(callback) = on_certificate_reset.as_deref_mut() {
-                                if !callback() {
-                                    return Err(Error::Certificate(
-                                        "Certificate reset cancelled".into(),
-                                    ));
-                                }
+                            if let Some(callback) = on_certificate_reset.as_deref_mut()
+                                && !callback()
+                            {
+                                return Err(Error::Certificate(
+                                    "Certificate reset cancelled".into(),
+                                ));
                             }
                             warned_about_reset = true;
                         }
@@ -347,7 +347,7 @@ impl CertificateIdentity {
                         // Try to revoke certificates from the candidate list
                         let mut revoked_any = false;
                         for cid in &cert_serial_numbers {
-                            if session.qh_revoke_cert(&team_id, cid).await.is_ok() {
+                            if session.qh_revoke_cert(team_id, cid).await.is_ok() {
                                 log::warn!("Revoked certificate with serial number {}", cid);
                                 revoked_any = true;
                                 break;
@@ -379,7 +379,7 @@ impl CertificateIdentity {
         // We request again, and hope this has our new certificate
         // ready.... if not then woops... thats too bad isnt it
         let certs = session
-            .qh_list_certs(&team_id)
+            .qh_list_certs(team_id)
             .await?
             .certificates
             .into_iter()
@@ -790,14 +790,13 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
     let inner_hash = inner.finalize();
     let mut outer = Sha256::new();
     outer.update(&opad);
-    outer.update(&inner_hash);
+    outer.update(inner_hash);
     outer.finalize().to_vec()
 }
 
 fn cert_matches_key(cert: &CapturedX509Certificate, key_der: &[u8]) -> bool {
     use rsa::pkcs1::EncodeRsaPublicKey;
-    let Ok(priv_key) =
-        <rsa::RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key_der)
+    let Ok(priv_key) = <RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key_der)
     else {
         return false;
     };

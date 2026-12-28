@@ -42,7 +42,7 @@ pub enum Message {
     CertP12Picked(Option<PathBuf>),
     CertProvisionPicked(Option<PathBuf>),
     CertImport,
-    CertImported(Result<plume_store::CertificateRecord, String>),
+    CertImported(Result<Box<plume_store::CertificateRecord>, String>),
     CertSelect(String),
     CertRemove(String),
 }
@@ -176,6 +176,7 @@ impl SettingsScreen {
                         plume_store::import_certificate_pair(
                             &data_path, &p12, &prov, password, nickname,
                         )
+                        .map(Box::new)
                         .map_err(|e| e.to_string())
                     },
                     Message::CertImported,

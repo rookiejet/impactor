@@ -22,11 +22,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Sign an iOS app bundle with certificate and provisioning profile
-    Sign(sign::SignArgs),
+    Sign(Box<sign::SignArgs>),
     /// Inspect Mach-O binaries
     MachO(macho::MachArgs),
     /// Manage Apple Developer account authentication
-    Account(account::AccountArgs),
+    Account(Box<account::AccountArgs>),
     /// Device management commands
     Device(device::DeviceArgs),
 }

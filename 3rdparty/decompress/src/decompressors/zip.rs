@@ -8,10 +8,7 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use zip::ZipArchive;
 
-use crate::{
-    DecompressError, Decompression, Decompressor, ExtractOpts, Listing,
-    decompressors::utils::normalize_mode,
-};
+use crate::{DecompressError, Decompression, Decompressor, ExtractOpts, Listing};
 
 lazy_static! {
     static ref RE: Regex = Regex::new(r"(?i)\.zip$").unwrap();
@@ -47,7 +44,7 @@ impl Decompressor for Zip {
         archive
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
-            .map_or(false, |f| self.re.as_ref().unwrap_or(&*RE).is_match(f))
+            .is_some_and(|f| self.re.as_ref().unwrap_or(&*RE).is_match(f))
     }
 
     fn list(&self, archive: &Path) -> Result<Listing, DecompressError> {
@@ -108,10 +105,10 @@ impl Decompressor for Zip {
             if file.name().map(|name| name.ends_with('/')).unwrap_or(false) {
                 fs::create_dir_all(&outpath)?;
             } else {
-                if let Some(p) = outpath.parent() {
-                    if !p.exists() {
-                        fs::create_dir_all(p)?;
-                    }
+                if let Some(p) = outpath.parent()
+                    && !p.exists()
+                {
+                    fs::create_dir_all(p)?;
                 }
                 let mut outfile = fs::File::create(&outpath)?;
                 io::copy(&mut file, &mut outfile)?;
@@ -122,7 +119,7 @@ impl Decompressor for Zip {
             {
                 use std::os::unix::fs::PermissionsExt;
                 if let Some(mode) = file.unix_mode() {
-                    let mode = normalize_mode(mode);
+                    let mode = if mode == 0 { 0o644 } else { mode };
                     fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
                 }
             }

@@ -14,7 +14,6 @@ use android_loader::sysv64_type;
 use android_loader::{hook_manager, sysv64};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
-use std::path::PathBuf;
 
 pub struct StoreServicesCoreADIProxy<'lt> {
     #[allow(dead_code)]
@@ -67,14 +66,14 @@ pub struct StoreServicesCoreADIProxy<'lt> {
 
 impl StoreServicesCoreADIProxy<'_> {
     pub fn new<'lt>(
-        library_path: &PathBuf,
+        library_path: &std::path::Path,
     ) -> Result<StoreServicesCoreADIProxy<'lt>, AnisetteError> {
         Self::with_custom_provisioning_path(library_path, library_path)
     }
 
     pub fn with_custom_provisioning_path<'lt>(
-        library_path: &PathBuf,
-        provisioning_path: &PathBuf,
+        library_path: &std::path::Path,
+        provisioning_path: &std::path::Path,
     ) -> Result<StoreServicesCoreADIProxy<'lt>, AnisetteError> {
         // Should be safe if the library is correct.
         unsafe {
@@ -82,7 +81,7 @@ impl StoreServicesCoreADIProxy<'_> {
 
             if !library_path.exists() {
                 std::fs::create_dir(library_path)?;
-                return Err(AnisetteError::MissingLibraries.into());
+                return Err(AnisetteError::MissingLibraries);
             }
 
             let library_path = library_path.canonicalize()?;
@@ -151,17 +150,66 @@ impl StoreServicesCoreADIProxy<'_> {
                 local_user_uuid: String::new(),
                 device_identifier: String::new(),
 
-                adi_set_android_id: std::mem::transmute(adi_set_android_id),
-                adi_set_provisioning_path: std::mem::transmute(adi_set_provisioning_path),
+                adi_set_android_id: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(*const u8, u32) -> i32,
+                >(adi_set_android_id),
+                adi_set_provisioning_path: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(*const u8) -> i32,
+                >(adi_set_provisioning_path),
 
-                adi_provisioning_erase: std::mem::transmute(adi_provisioning_erase),
-                adi_synchronize: std::mem::transmute(adi_synchronize),
-                adi_provisioning_destroy: std::mem::transmute(adi_provisioning_destroy),
-                adi_provisioning_end: std::mem::transmute(adi_provisioning_end),
-                adi_provisioning_start: std::mem::transmute(adi_provisioning_start),
-                adi_get_login_code: std::mem::transmute(adi_get_login_code),
-                adi_dispose: std::mem::transmute(adi_dispose),
-                adi_otp_request: std::mem::transmute(adi_otp_request),
+                adi_provisioning_erase: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(i64) -> i32,
+                >(adi_provisioning_erase),
+                adi_synchronize: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(
+                        i64,
+                        *const u8,
+                        u32,
+                        *mut *const u8,
+                        *mut u32,
+                        *mut *const u8,
+                        *mut u32,
+                    ) -> i32,
+                >(adi_synchronize),
+                adi_provisioning_destroy: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(u32) -> i32,
+                >(adi_provisioning_destroy),
+                adi_provisioning_end: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(u32, *const u8, u32, *const u8, u32) -> i32,
+                >(adi_provisioning_end),
+                adi_provisioning_start: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(
+                        i64,
+                        *const u8,
+                        u32,
+                        *mut *const u8,
+                        *mut u32,
+                        *mut u32,
+                    ) -> i32,
+                >(adi_provisioning_start),
+                adi_get_login_code: std::mem::transmute::<*const (), extern "sysv64" fn(i64) -> i32>(
+                    adi_get_login_code,
+                ),
+                adi_dispose: std::mem::transmute::<*const (), extern "sysv64" fn(*const u8) -> i32>(
+                    adi_dispose,
+                ),
+                adi_otp_request: std::mem::transmute::<
+                    *const (),
+                    extern "sysv64" fn(
+                        i64,
+                        *mut *const u8,
+                        *mut u32,
+                        *mut *const u8,
+                        *mut u32,
+                    ) -> i32,
+                >(adi_otp_request),
             };
 
             proxy.set_provisioning_path(provisioning_path.to_str().ok_or(AnisetteError::Misc)?)?;
@@ -382,26 +430,29 @@ use posix_windows::*;
 impl LoaderHelpers {
     pub fn setup_hooks() {
         let mut hooks = HashMap::new();
-        hooks.insert("arc4random".to_owned(), arc4random as usize);
-        hooks.insert("chmod".to_owned(), chmod as usize);
+        hooks.insert("arc4random".to_owned(), arc4random as *const () as usize);
+        hooks.insert("chmod".to_owned(), chmod as *const () as usize);
         hooks.insert(
             "__system_property_get".to_owned(),
-            __system_property_get as usize,
+            __system_property_get as *const () as usize,
         );
-        hooks.insert("__errno".to_owned(), __errno_location as usize);
-        hooks.insert("close".to_owned(), close as usize);
-        hooks.insert("free".to_owned(), free as usize);
-        hooks.insert("fstat".to_owned(), fstat as usize);
-        hooks.insert("ftruncate".to_owned(), ftruncate as usize);
-        hooks.insert("gettimeofday".to_owned(), gettimeofday as usize);
-        hooks.insert("lstat".to_owned(), lstat as usize);
-        hooks.insert("malloc".to_owned(), malloc as usize);
-        hooks.insert("mkdir".to_owned(), mkdir as usize);
-        hooks.insert("open".to_owned(), open as usize);
-        hooks.insert("read".to_owned(), read as usize);
-        hooks.insert("strncpy".to_owned(), strncpy as usize);
-        hooks.insert("umask".to_owned(), umask as usize);
-        hooks.insert("write".to_owned(), write as usize);
+        hooks.insert("__errno".to_owned(), __errno_location as *const () as usize);
+        hooks.insert("close".to_owned(), close as *const () as usize);
+        hooks.insert("free".to_owned(), free as *const () as usize);
+        hooks.insert("fstat".to_owned(), fstat as *const () as usize);
+        hooks.insert("ftruncate".to_owned(), ftruncate as *const () as usize);
+        hooks.insert(
+            "gettimeofday".to_owned(),
+            gettimeofday as *const () as usize,
+        );
+        hooks.insert("lstat".to_owned(), lstat as *const () as usize);
+        hooks.insert("malloc".to_owned(), malloc as *const () as usize);
+        hooks.insert("mkdir".to_owned(), mkdir as *const () as usize);
+        hooks.insert("open".to_owned(), open as *const () as usize);
+        hooks.insert("read".to_owned(), read as *const () as usize);
+        hooks.insert("strncpy".to_owned(), strncpy as *const () as usize);
+        hooks.insert("umask".to_owned(), umask as *const () as usize);
+        hooks.insert("write".to_owned(), write as *const () as usize);
 
         hook_manager::add_hooks(hooks);
     }

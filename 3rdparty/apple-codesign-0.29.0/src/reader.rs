@@ -313,7 +313,7 @@ impl CmsSigner {
                 attributes.push(format!("{}", attr.typ));
 
                 if attr.typ == CD_DIGESTS_PLIST_OID {
-                    if let Some(data) = attr.values.get(0) {
+                    if let Some(data) = attr.values.first() {
                         let data = data.deref().clone();
 
                         let plist = data
@@ -446,7 +446,7 @@ impl<'a> TryFrom<CodeDirectoryBlob<'a>> for CodeDirectory {
             .iter()
             .map(|(slot, digest)| (slot, digest.as_hex()))
             .collect::<Vec<_>>();
-        temp.sort_by(|(a, _), (b, _)| a.cmp(b));
+        temp.sort_by_key(|(a, _)| *a);
 
         let slot_digests = temp
             .into_iter()
@@ -562,7 +562,7 @@ impl<'a> TryFrom<EmbeddedSignature<'a>> for CodeSignature {
                 temp.push((req, format!("{reqs}")));
             }
 
-            temp.sort_by(|(a, _), (b, _)| a.cmp(b));
+            temp.sort_by_key(|(a, _)| *a);
 
             code_requirements = temp
                 .into_iter()
@@ -999,8 +999,7 @@ impl SignatureReader {
             .map_err(AppleCodesignError::DirectoryBundle)?
         {
             entities.extend(
-                Self::resolve_bundle_file_entity(bundle.root_dir().to_path_buf(), file)?
-                    .into_iter(),
+                Self::resolve_bundle_file_entity(bundle.root_dir().to_path_buf(), file)?,
             );
         }
 

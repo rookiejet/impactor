@@ -152,7 +152,7 @@ impl UtilitiesScreen {
                                 device
                                     .install_remote_pairing_record(
                                         &bundle_id,
-                                        &pairing_path,
+                                        pairing_path,
                                         get_data_path(),
                                     )
                                     .await
@@ -161,7 +161,7 @@ impl UtilitiesScreen {
                                     })
                             } else {
                                 device
-                                    .install_pairing_record(&bundle_id, &pairing_path)
+                                    .install_pairing_record(&bundle_id, pairing_path)
                                     .await
                                     .map_err(|e| format!("Failed to install pairing record: {}", e))
                             }
@@ -320,7 +320,7 @@ impl UtilitiesScreen {
                     row![
                         text(format!(
                             "{} ({})",
-                            app.app.to_string(),
+                            app.app,
                             app.bundle_id.clone().unwrap_or("???".to_string())
                         ))
                         .size(14)

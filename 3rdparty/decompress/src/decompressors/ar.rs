@@ -1,4 +1,3 @@
-use crate::decompressors::utils::normalize_mode;
 use crate::{DecompressError, Decompression, Decompressor, ExtractOpts, Listing};
 use ar::Archive;
 use lazy_static::lazy_static;
@@ -45,7 +44,7 @@ impl Decompressor for Ar {
         archive
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
-            .map_or(false, |f| self.re.as_ref().unwrap_or(&*RE).is_match(f))
+            .is_some_and(|f| self.re.as_ref().unwrap_or(&*RE).is_match(f))
     }
 
     fn list(&self, archive: &Path) -> Result<Listing, DecompressError> {
@@ -131,7 +130,7 @@ impl Decompressor for Ar {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = normalize_mode(mode);
+                let mode = if mode == 0 { 0o644 } else { mode };
                 fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
             }
         }

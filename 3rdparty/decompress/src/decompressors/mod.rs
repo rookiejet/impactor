@@ -9,7 +9,6 @@ pub mod targz;
 pub mod tarlzma;
 pub mod tarxz;
 pub mod tarzst;
-mod utils;
 pub mod xz;
 pub mod zip;
 pub mod zstd;

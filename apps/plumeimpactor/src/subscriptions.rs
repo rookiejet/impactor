@@ -91,16 +91,13 @@ pub(crate) fn tray_subscription() -> Subscription<Message> {
                             let _ = tx.unbounded_send(Message::TrayMenuClicked(event.id));
                         }
 
-                        if let Ok(event) = tray_channel.try_recv() {
-                            match event {
-                                TrayIconEvent::DoubleClick {
-                                    button: tray_icon::MouseButton::Left,
-                                    ..
-                                } => {
-                                    let _ = tx.unbounded_send(Message::TrayIconClicked);
-                                }
-                                _ => {}
-                            }
+                        if let Ok(event) = tray_channel.try_recv()
+                            && let TrayIconEvent::DoubleClick {
+                                button: tray_icon::MouseButton::Left,
+                                ..
+                            } = event
+                        {
+                            let _ = tx.unbounded_send(Message::TrayIconClicked);
                         }
 
                         #[cfg(target_os = "linux")]
@@ -202,24 +199,20 @@ pub(crate) fn relaunch_subscription() -> Subscription<Message> {
 }
 
 pub(crate) fn file_hover_subscription() -> Subscription<Message> {
-    let window_events = window::events().filter_map(|(_id, event)| match event {
-        window::Event::FileHovered(_) => Some(Message::MainScreen(general::Message::FilesHovered)),
-        window::Event::FilesHoveredLeft => {
-            Some(Message::MainScreen(general::Message::FilesHoveredLeft))
-        }
+    window::events().filter_map(|(_id, event)| match event {
+        window::Event::FileHovered(_) => Some(Message::Main(general::Message::FilesHovered)),
+        window::Event::FilesHoveredLeft => Some(Message::Main(general::Message::FilesHoveredLeft)),
         window::Event::FileDropped(path) => {
-            Some(Message::MainScreen(general::Message::FilesDropped(vec![
-                path,
-            ])))
+            Some(Message::Main(general::Message::FilesDropped(vec![path])))
         }
         _ => None,
-    });
-
-    window_events
+    })
 }
 
+pub(crate) type ProgressReceiver = std::sync::mpsc::Receiver<(String, i32)>;
+
 pub(crate) fn installation_progress_listener(
-    progress_rx: Option<Arc<std::sync::Mutex<std::sync::mpsc::Receiver<(String, i32)>>>>,
+    progress_rx: Option<Arc<std::sync::Mutex<ProgressReceiver>>>,
 ) -> Subscription<(String, i32)> {
     match progress_rx {
         Some(rx) => {
@@ -458,15 +451,15 @@ pub(crate) async fn run_installation(
 
             // Device restriction: warn but still attempt (installd has the
             // final word; Export mode has no device at all).
-            if let Some(dev) = &device {
-                if let Err(e) = identity.check_profile_allows(
+            if let Some(dev) = &device
+                && let Err(e) = identity.check_profile_allows(
                     &provision,
                     signer_options.custom_identifier.as_deref(),
                     Some(&dev.udid),
-                ) {
-                    send(format!("Warning: {e}"), 60);
-                    log::warn!("Certificate profile check: {e}");
-                }
+                )
+            {
+                send(format!("Warning: {e}"), 60);
+                log::warn!("Certificate profile check: {e}");
             }
 
             let mut signer = Signer::new(Some(identity), signer_options);
@@ -552,7 +545,7 @@ pub(crate) async fn run_installation(
                     send("Sending to device...".to_string(), 70);
 
                     let tx_clone = tx.clone();
-                    dev.install_app(&package_file.bundle_dir(), move |progress: i32| {
+                    dev.install_app(package_file.bundle_dir(), move |progress: i32| {
                         let tx = tx_clone.clone();
                         // Some libraries expect this future to be processed.
                         // We ensure it sends and resolves immediately.
@@ -563,23 +556,20 @@ pub(crate) async fn run_installation(
                     .await
                     .map_err(|e| format!("Install error: {}", e))?;
 
-                    if options.app.supports_pairing_file() {
-                        if let (Some(custom_identifier), Some(pairing_file_bundle_path)) = (
+                    if options.app.supports_pairing_file()
+                        && let (Some(custom_identifier), Some(pairing_file_bundle_path)) = (
                             options.custom_identifier.as_ref(),
                             options.app.pairing_file_path(),
-                        ) {
-                            let _ = dev
-                                .install_pairing_record(
-                                    custom_identifier,
-                                    &pairing_file_bundle_path,
-                                )
-                                .await;
-                        }
+                        )
+                    {
+                        let _ = dev
+                            .install_pairing_record(custom_identifier, pairing_file_bundle_path)
+                            .await;
                     }
                 } else {
                     send("Installing...".to_string(), 90);
 
-                    plume_utils::install_app_mac(&package_file.bundle_dir())
+                    plume_utils::install_app_mac(package_file.bundle_dir())
                         .await
                         .map_err(|e| e.to_string())?;
                 }
@@ -591,7 +581,7 @@ pub(crate) async fn run_installation(
             send("Exporting...".to_string(), 90);
 
             let archive_path = package
-                .get_archive_based_on_path(&package_file.bundle_dir())
+                .get_archive_based_on_path(package_file.bundle_dir())
                 .map_err(|e| e.to_string())?;
 
             let file = rfd::AsyncFileDialog::new()
@@ -634,7 +624,7 @@ pub(crate) async fn run_installation(
         };
         let dest_path = path.join(dest_name);
 
-        plume_utils::copy_dir_recursively(&package_file.bundle_dir(), &dest_path)
+        plume_utils::copy_dir_recursively(package_file.bundle_dir(), &dest_path)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -651,7 +641,7 @@ pub(crate) async fn run_installation(
                 use plume_core::MobileProvision;
 
                 if let Ok(provision) = MobileProvision::load_with_path(&prov_path) {
-                    let expiration_date = provision.expiration_date().clone();
+                    let expiration_date = *provision.expiration_date();
                     let scheduled_refresh = expiration_date
                         .to_xml_format()
                         .parse::<chrono::DateTime<chrono::Utc>>()

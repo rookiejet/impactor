@@ -62,6 +62,7 @@ pub(crate) fn set_main_window_visible(_visible: bool) {}
 pub(crate) fn reset_activation_state() {}
 
 #[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
 pub(crate) fn activation_reopen_requested() -> bool {
     false
 }

@@ -32,17 +32,19 @@ impl Decompressor for Lzma {
         archive
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
-            .map_or(false, |f| self.re.as_ref().unwrap_or(&*RE).is_match(f))
+            .is_some_and(|f| self.re.as_ref().unwrap_or(&*RE).is_match(f))
     }
 
     fn list(&self, archive: &Path) -> Result<Listing, DecompressError> {
         Ok(Listing {
             id: "lzma",
-            entries: vec![archive
-                .file_stem()
-                .ok_or_else(|| DecompressError::Error("cannot compose a file name".into()))?
-                .to_string_lossy()
-                .to_string()],
+            entries: vec![
+                archive
+                    .file_stem()
+                    .ok_or_else(|| DecompressError::Error("cannot compose a file name".into()))?
+                    .to_string_lossy()
+                    .to_string(),
+            ],
         })
     }
 
@@ -61,11 +63,11 @@ impl Decompressor for Lzma {
                 .ok_or_else(|| DecompressError::Error("cannot compose a file name".to_string()))?,
         );
         let mut outfile = fs::File::create(&target)?;
-        
+
         let mut fd = BufReader::new(File::open(archive)?);
         lzma_rs::lzma_decompress(&mut fd, &mut outfile)
             .map_err(|e| DecompressError::Error(format!("LZMA decompression error: {}", e)))?;
-        
+
         Ok(Decompression {
             id: "lzma",
             files: vec![target.to_string_lossy().to_string()],

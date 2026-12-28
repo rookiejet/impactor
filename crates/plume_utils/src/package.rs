@@ -178,10 +178,10 @@ impl Package {
             .find(|p| p.is_dir() && p.extension().and_then(|e| e.to_str()) == Some("app"))
             .ok_or_else(|| Error::PackageInfoPlistMissing)?;
 
-        Ok(Bundle::new(app_dir)?)
+        Bundle::new(app_dir)
     }
 
-    pub fn get_archive_based_on_path(&self, path: &PathBuf) -> Result<PathBuf, Error> {
+    pub fn get_archive_based_on_path(&self, path: &std::path::Path) -> Result<PathBuf, Error> {
         if path.is_dir() {
             self.clone().archive_package_bundle()
         } else {

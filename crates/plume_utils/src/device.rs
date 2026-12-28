@@ -55,7 +55,7 @@ impl Device {
         Device {
             name,
             udid: usbmuxd_device.udid.clone(),
-            device_id: usbmuxd_device.device_id.clone(),
+            device_id: usbmuxd_device.device_id,
             usbmuxd_device: Some(usbmuxd_device),
             is_mac: false,
         }
@@ -161,11 +161,7 @@ impl Device {
         Ok(())
     }
 
-    pub async fn install_pairing_record(
-        &self,
-        identifier: &String,
-        path: &str,
-    ) -> Result<(), Error> {
+    pub async fn install_pairing_record(&self, identifier: &str, path: &str) -> Result<(), Error> {
         if self.usbmuxd_device.is_none() {
             return Err(Error::Other("Device is not connected via USB".to_string()));
         }
@@ -193,24 +189,8 @@ impl Device {
         pairing_file.udid = Some(self.udid.clone());
 
         let hc = HouseArrestClient::connect(&provider).await?;
-        let mut ac = hc.vend_documents(identifier.clone()).await?;
-        if let Some(parent) = Path::new(path).parent() {
-            let mut current = String::new();
-            let has_root = parent.has_root();
-
-            for component in parent.components() {
-                if let Component::Normal(dir) = component {
-                    if has_root && current.is_empty() {
-                        current.push('/');
-                    } else if !current.is_empty() && !current.ends_with('/') {
-                        current.push('/');
-                    }
-
-                    current.push_str(&dir.to_string_lossy());
-                    ac.mk_dir(&current).await?;
-                }
-            }
-        }
+        let mut ac = hc.vend_documents(identifier.to_string()).await?;
+        Self::ensure_parent_dirs(&mut ac, path).await?;
 
         let mut f = ac.open(path, AfcFopenMode::Wr).await?;
         f.write_entire(&pairing_file.serialize().unwrap()).await?;
@@ -220,7 +200,7 @@ impl Device {
 
     pub async fn install_remote_pairing_record(
         &self,
-        identifier: &String,
+        identifier: &str,
         path: &str,
         path_to_store: PathBuf,
     ) -> Result<(), Error> {
@@ -237,16 +217,25 @@ impl Device {
         let pairing_file = self.get_rsd_pairing_file(&provider, path_to_store).await?;
 
         let hc = HouseArrestClient::connect(&provider).await?;
-        let mut ac = hc.vend_documents(identifier.clone()).await?;
+        let mut ac = hc.vend_documents(identifier.to_string()).await?;
+        Self::ensure_parent_dirs(&mut ac, path).await?;
+
+        let mut f = ac.open(path, AfcFopenMode::Wr).await?;
+        f.write_entire(&pairing_file.to_bytes()).await?;
+
+        Ok(())
+    }
+
+    async fn ensure_parent_dirs(ac: &mut idevice::afc::AfcClient, path: &str) -> Result<(), Error> {
         if let Some(parent) = Path::new(path).parent() {
             let mut current = String::new();
             let has_root = parent.has_root();
 
             for component in parent.components() {
                 if let Component::Normal(dir) = component {
-                    if has_root && current.is_empty() {
-                        current.push('/');
-                    } else if !current.is_empty() && !current.ends_with('/') {
+                    if (has_root && current.is_empty())
+                        || (!current.is_empty() && !current.ends_with('/'))
+                    {
                         current.push('/');
                     }
 
@@ -255,10 +244,6 @@ impl Device {
                 }
             }
         }
-
-        let mut f = ac.open(path, AfcFopenMode::Wr).await?;
-        f.write_entire(&pairing_file.to_bytes()).await?;
-
         Ok(())
     }
 
@@ -270,7 +255,7 @@ impl Device {
         let pairing_file_path = path.join(format!("plume_{}.plist", self.udid));
 
         if pairing_file_path.exists() {
-            return Ok(RpPairingFile::read_from_file(pairing_file_path).await?);
+            Ok(RpPairingFile::read_from_file(pairing_file_path).await?)
         } else {
             let cdp = CoreDeviceProxy::connect(provider).await?;
             let cdp_port = cdp.tunnel_info().server_rsd_port;

@@ -131,9 +131,6 @@ features = [
     "toml",
 ]
 
-[dependencies.filetime]
-version = "0.2.25"
-
 [dependencies.glob]
 version = "0.3.1"
 
@@ -286,9 +283,6 @@ features = ["v4"]
 
 [dependencies.walkdir]
 version = "2.5.0"
-
-[dependencies.x509]
-version = "0.2.0"
 
 [dependencies.x509-certificate]
 version = "0.24.0"

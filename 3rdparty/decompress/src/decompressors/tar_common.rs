@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::decompressors::utils::normalize_mode;
 use crate::{DecompressError, ExtractOpts};
 use tar::Archive;
 
@@ -55,10 +54,10 @@ pub fn tar_extract(
         let outpath: Cow<'_, Path> = (opts.map)(outpath.as_path());
 
         if entry.header().entry_type() != tar::EntryType::Directory {
-            if let Some(p) = outpath.parent() {
-                if !p.exists() {
-                    fs::create_dir_all(p)?;
-                }
+            if let Some(p) = outpath.parent()
+                && !p.exists()
+            {
+                fs::create_dir_all(p)?;
             }
 
             let mut outfile = fs::File::create(&outpath)?;
@@ -73,7 +72,7 @@ pub fn tar_extract(
             {
                 use std::os::unix::fs::PermissionsExt;
                 if let Ok(mode) = h {
-                    let mode = normalize_mode(mode);
+                    let mode = if mode == 0 { 0o644 } else { mode };
                     fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
                 }
             }

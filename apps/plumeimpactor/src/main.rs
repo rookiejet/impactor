@@ -24,6 +24,7 @@ pub const APP_NAME_VERSIONED: &str = concat!("Impactor", " - Version ", env!("CA
 fn main() -> iced::Result {
     env_logger::init();
 
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .ok();

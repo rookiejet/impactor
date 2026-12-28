@@ -234,7 +234,7 @@ impl Drop for StoreCertificate {
         if self.hkey != NCRYPT_KEY_HANDLE::default() && self.must_free_hkey {
             unsafe { NCryptFreeObject(self.hkey) };
         }
-        if self.cert_context != ptr::null_mut() {
+        if !self.cert_context.is_null() {
             unsafe { CertFreeCertificateContext(self.cert_context) };
         }
     }
@@ -380,7 +380,7 @@ impl Signer<Signature> for StoreCertificate {
         }
         signature.resize(signature_len as usize, 0);
 
-        return Ok(Signature::from(signature));
+        Ok(Signature::from(signature))
     }
 }
 
@@ -485,7 +485,7 @@ impl PublicKeyPeerDecrypt for StoreCertificate {
         }
         plaintext.resize(plaintext_len as usize, 0);
 
-        return Ok(plaintext);
+        Ok(plaintext)
     }
 }
 
@@ -645,7 +645,7 @@ pub fn windows_store_find_certificate_chain(
     // We look for the certificate chain in the CA and ROOT Stores.
     let ca_certs = find_certificates(store_name, StoreType::CA)?
         .into_iter()
-        .chain(find_certificates(store_name, StoreType::ROOT)?.into_iter())
+        .chain(find_certificates(store_name, StoreType::ROOT)?)
         .collect::<Vec<_>>();
 
     let chain = std::iter::once(start_cert.clone())

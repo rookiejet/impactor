@@ -68,6 +68,7 @@ pub const CURRENT_MAC_USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/2
 #[derive(Clone, Debug)]
 pub struct AnisetteConfiguration {
     anisette_url: String,
+    #[allow(dead_code)]
     anisette_url_v3: String,
     configuration_path: PathBuf,
     macos_serial: String,
@@ -151,13 +152,17 @@ impl AnisetteHeaders {
         }
 
         #[cfg(feature = "remote-anisette-v3")]
-        return Ok(AnisetteHeadersProviderRes::remote(Box::new(
-            remote_anisette_v3::RemoteAnisetteProviderV3::new(
-                configuration.anisette_url_v3,
-                configuration.configuration_path.clone(),
-                configuration.macos_serial.clone(),
-            ),
-        )));
+        {
+            Ok(AnisetteHeadersProviderRes::remote(Box::new(
+                remote_anisette_v3::RemoteAnisetteProviderV3::new(
+                    configuration.anisette_url_v3.clone(),
+                    configuration.configuration_path.clone(),
+                    configuration.macos_serial.clone(),
+                ),
+            )))
+        }
+        #[cfg(not(feature = "remote-anisette-v3"))]
+        Err(AnisetteError::Misc)
     }
 
     pub fn get_ssc_anisette_headers_provider(
@@ -197,7 +202,7 @@ mod tests {
 
     #[cfg(not(feature = "async"))]
     #[test]
-    fn fetch_anisette_auto() -> Result<()> {
+    fn fetch_anisette_auto() -> Result<(), crate::AnisetteError> {
         use crate::{AnisetteConfiguration, AnisetteHeaders};
         use log::info;
         use std::path::PathBuf;
