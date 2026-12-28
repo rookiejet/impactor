@@ -29,12 +29,12 @@ aes-gcm = "0.11.0-rc.3"
 cbc = { version = "0.2", features = ["alloc"] }
 pbkdf2 = "0.13"
 hmac = "0.13"
-rsa = "0.9"
+rsa = "0.10"
 # Certificates
 x509-certificate = "0.24"
-pem = "3.0"
-pem-rfc7468 = "0.7"
-rcgen = "0.12"
+pem = "4.0"
+pem-rfc7468 = "1.0"
+rcgen = "0.14"
 sha1 = "0.10"             # p12
 p12-keystore = "0.2"      # p12 crate only supports legacy PKCS#12
 pkcs12 = { version = "0.1", features = ["kdf"] }
@@ -44,7 +44,9 @@ cms = "0.2"
 const-oid = "0.9"
 digest = "0.10"
 spki = "0.7"
-yasna = "0.5"
+yasna = "0.7"
+crypto-bigint = "0.7"
+rustls-pki-types = "1"
 # Forks
 apple-codesign = { version = "0.29.0", default-features = false }
 omnisette = { path = "../../3rdparty/omnisette", features = [

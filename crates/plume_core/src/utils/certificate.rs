@@ -6,7 +6,7 @@ use apple_codesign::{
 };
 // TODO: why do we have pem and pem_rfc7468 deps again?
 use pem_rfc7468::{LineEnding, encode_string};
-use rand::rngs::OsRng;
+
 use rcgen::{DnType, KeyPair, PKCS_RSA_SHA256};
 use rsa::{
     RsaPrivateKey,
@@ -293,14 +293,15 @@ impl CertificateIdentity {
         certs: Vec<Cert>,
         mut on_certificate_reset: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<(Cert, RsaPrivateKey), Error> {
-        let priv_key = RsaPrivateKey::new(&mut OsRng, 2048)?;
+        let mut rng = rand::rng();
+        let priv_key = RsaPrivateKey::new(&mut rng, 2048)?;
         let priv_key_der = priv_key.to_pkcs8_der()?;
-        let priv_key_pair = KeyPair::from_der(priv_key_der.as_bytes())?;
+        let priv_key_pair = KeyPair::from_der_and_sign_algo(
+            &rustls_pki_types::PrivateKeyDer::Pkcs8(priv_key_der.as_bytes().into()),
+            &PKCS_RSA_SHA256,
+        )?;
 
-        let mut params = rcgen::CertificateParams::new(vec![]);
-        params.alg = &PKCS_RSA_SHA256;
-        params.key_pair = Some(priv_key_pair);
-
+        let mut params = rcgen::CertificateParams::new(vec![])?;
         let dn = &mut params.distinguished_name;
         dn.push(DnType::CountryName, "US");
         dn.push(DnType::StateOrProvinceName, "STATE");
@@ -308,7 +309,7 @@ impl CertificateIdentity {
         dn.push(DnType::OrganizationName, "ORGNIZATION");
         dn.push(DnType::CommonName, "CN");
 
-        let cert_csr = rcgen::Certificate::from_params(params)?.serialize_request_pem()?;
+        let cert_csr = params.serialize_request(&priv_key_pair)?.pem()?;
 
         let cert_serial_numbers = certs
             .iter()
@@ -807,10 +808,11 @@ fn cert_matches_key(cert: &CapturedX509Certificate, key_der: &[u8]) -> bool {
     // x509_certificate's RsaPublicKey exposes modulus/exponent directly.
     let cert_n = rsa_pub.modulus.as_slice();
     let cert_e = rsa_pub.public_exponent.as_slice();
+    use crypto_bigint::Encoding as _;
     use rsa::traits::PublicKeyParts;
     let priv_pub = priv_key.to_public_key();
-    let priv_n = priv_pub.n().to_bytes_be();
-    let priv_e = priv_pub.e().to_bytes_be();
+    let priv_n = priv_pub.n().to_bytes(crypto_bigint::ByteOrder::BigEndian);
+    let priv_e = priv_pub.e().to_bytes(crypto_bigint::ByteOrder::BigEndian);
     fn strip(b: &[u8]) -> &[u8] {
         let mut s = b;
         while s.len() > 1 && s[0] == 0 {

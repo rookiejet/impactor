@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as base64_engine;
 use log::debug;
 use plist::{Dictionary, Value};
-use rand::RngCore;
+use rand::Rng;
 #[cfg(not(feature = "async"))]
 use reqwest::blocking::{Client, ClientBuilder, Response};
 use reqwest::header::{HeaderMap, HeaderValue, InvalidHeaderValue};
@@ -308,7 +308,7 @@ impl<ProxyType: ADIProxy + 'static> ADIProxyAnisetteProvider<ProxyType> {
         if identifier_file.metadata()?.len() == IDENTIFIER_LENGTH as u64 {
             identifier_file.read_exact(&mut identifier)?;
         } else {
-            rand::thread_rng().fill_bytes(&mut identifier);
+            rand::rng().fill_bytes(&mut identifier);
             identifier_file.write_all(&identifier)?;
         }
 
